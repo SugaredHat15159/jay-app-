@@ -52,6 +52,10 @@ class MainWindow(QMainWindow):
         self._local_maps = load_mappings()
         self._persona_state = {}
         self._speaking = False
+        self._vstate = "off"
+        self._ack = None                 # wake-ack-v1: None | "listen" | "think"
+        self._ack_pid = None
+        self._think_until = 0.0
 
         # services
         self.link = Link(cfg, lambda: self._local_maps)
@@ -107,6 +111,7 @@ class MainWindow(QMainWindow):
         self.voice.heard.connect(self._on_heard)
         self.voice.woke.connect(self._on_woke)
         self.voice.level.connect(self.home.meter.set_level)
+        self.voice.level.connect(self._on_mic_level)
         self.voice.wake_sound.connect(self.player.chime)
         self.player.playing.connect(self._on_playing)
         self.player.status.connect(self.log)
@@ -124,6 +129,8 @@ class MainWindow(QMainWindow):
         self._apply_voice()
         self._apply_hotkey()
         QTimer.singleShot(4000, lambda: self.check_updates(manual=False))
+        self._ack_timer = QTimer(self); self._ack_timer.setInterval(40)
+        self._ack_timer.timeout.connect(self._ack_tick)
         self._greet_timer = QTimer(self); self._greet_timer.timeout.connect(self.home.sync_from_config)
         self._greet_timer.start(10 * 60 * 1000)
 
@@ -222,6 +229,36 @@ class MainWindow(QMainWindow):
         if pid != self._persona_state.get("active"):
             self.link.set_persona(pid)
         self.player.stop()                  # barge in over a reply that's still playing
+        self._woke_at = time.time()
+        self._ack_pid = pid                 # the orb takes the woken persona's colour right away
+        p = self._persona(pid)
+        self.overlay.set_persona(p["color"], p["name"])
+        self.home.orb.set_persona(p["color"], p["name"])
+
+    # ── wake acknowledgement: orb reacts the moment JAY is listening ─────────
+    def _ack_frame(self, level):
+        p = self._persona(self._ack_pid)
+        return {"speaking": True, "level": round(level, 3), "color": p["color"], "name": p["name"]}
+
+    def _on_mic_level(self, lv):
+        if self._ack == "listen":
+            f = self._ack_frame(min(1.0, lv * 1.5))
+            self.overlay.feed_local(f)
+            self.home.orb.feed(f)
+
+    def _ack_tick(self):
+        if self._ack != "think" or time.time() > self._think_until:
+            self._ack_timer.stop()
+            if self._ack == "think":        # no reply came
+                self._ack = None
+                self.overlay.end_soon()
+                self.home.orb.feed({"speaking": False, "level": 0})
+            return
+        t = time.time()
+        import math
+        f = self._ack_frame(0.12 + 0.08 * math.sin(t * 7.0))
+        self.overlay.feed_local(f)
+        self.home.orb.feed(f)
 
     def _on_heard(self, text):
         if self.link.send_text(text):
@@ -244,6 +281,9 @@ class MainWindow(QMainWindow):
 
     def _on_orb(self, p):
         speaking = bool(p.get("speaking"))
+        if speaking and self._ack:          # the real reply has started: hand over to it
+            self._ack = None
+            self._ack_timer.stop()
         if speaking != self._speaking:
             self._speaking = speaking
             self.home.set_speaking(speaking)
@@ -262,6 +302,20 @@ class MainWindow(QMainWindow):
             self.log("Not connected; can't switch persona")
 
     def _on_voice_state(self, s):
+        prev, self._vstate = self._vstate, s
+        if s == "capturing":
+            if time.time() - getattr(self, "_woke_at", 0) > 1.5:
+                self._ack_pid = None        # mic button / hotkey: use the active persona
+            self._ack = "listen"
+            self.overlay.begin()
+        elif s == "thinking":
+            self._ack = "think"
+            self._think_until = time.time() + 15
+            self._ack_timer.start()
+        elif prev == "capturing":           # stopped without catching anything
+            self._ack = None
+            self.overlay.end_soon()
+            self.home.orb.feed({"speaking": False, "level": 0})
         self.home.set_voice_state(s)
         self._refresh_tray()
 

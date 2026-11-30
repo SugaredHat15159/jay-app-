@@ -61,6 +61,30 @@ class OrbOverlay(QWidget):
         self.active = False
         self.hide()
 
+    # ── wake acknowledgement (wake-ack-v1) ──
+    def begin(self):
+        """Pop up as soon as JAY starts listening to you (wake word, mic button, hotkey)."""
+        mode = (self.cfg.get("agent", "orb_mode", "pc") or "pc").lower()
+        if mode == "off" or self.app_in_front():
+            return
+        self._ensure()
+        if not self.active:
+            self.active = True
+            self._place()
+            self.show()
+        self.hide_timer.start(20000)     # safety net if nothing else happens
+
+    def feed_local(self, p: dict):
+        """Frames generated on this PC (your voice while listening, thinking pulse)."""
+        if self.active and self.orb is not None:
+            self.orb.feed(p)
+
+    def end_soon(self, ms=900):
+        if self.active:
+            if self.orb is not None:
+                self.orb.feed({"speaking": False, "level": 0})
+            self.hide_timer.start(ms)
+
     def handle(self, p: dict):
         mode = (self.cfg.get("agent", "orb_mode", "pc") or "pc").lower()
         if mode == "off":
