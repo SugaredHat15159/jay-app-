@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>JAY Orb</title>
+<!-- orb-page-v1: standalone orb for the PC side box (?mode=dock) and LCD nodes (?ws=1&keep=1) -->
+<style>
+  html,body{margin:0;height:100%;background:transparent;overflow:hidden}
+  #box{position:absolute;inset:0;background:#030305;overflow:hidden}
+  body.dock #box{inset:5px;border-radius:16px;border:1px solid rgba(255,255,255,.12);box-shadow:0 4px 14px rgba(0,0,0,.5)}
+  canvas{width:100%;height:100%;display:block}
+</style>
+</head>
+<body>
+<div id="box"><canvas id="c"></canvas></div>
+<script src="jay-orb.js"></script>
+<script>
+{
+  const q = new URLSearchParams(location.search);
+  if (q.get('mode') === 'dock') document.body.classList.add('dock');
+  const opts = { quality: q.get('quality') || 'high', fps: +(q.get('fps') || 60), hud: q.get('hud') !== '0' };
+  const keep = q.get('keep') === '1';          // LCD nodes: orb always running
+  let orb = null, killT = null, persona = null;
+
+  function ensure() {
+    if (!orb) {
+      orb = JayOrb.mount(document.getElementById('c'), opts);
+      if (persona) orb.setPersona(persona[0], persona[1]);
+    }
+    return orb;
+  }
+  window.orbPersona = function (color, name) { persona = [color, name]; if (orb) orb.setPersona(color, name); };
+  window.orbMsg = function (p) {
+    if (!p) return;
+    if (p.color) persona = [p.color, p.name];
+    if (p.speaking) {
+      clearTimeout(killT);
+      const o = ensure();
+      if (p.color) o.setPersona(p.color, p.name);
+      o.setSpeaking(true);
+      if (typeof p.level === 'number') o.setLevel(p.level);
+      if (p.bands) o.setBands(p.bands);
+    } else if (orb) {
+      orb.setSpeaking(false);
+      if (!keep) { clearTimeout(killT); killT = setTimeout(() => { if (orb) { orb.destroy(); orb = null; } }, 4000); }
+    }
+  };
+  if (keep) ensure();
+
+  // Self-driven mode: listen to jay-web's WebSocket (LCD nodes / any browser).
+  if (q.get('ws') === '1') {
+    const connect = () => {
+      const ws = new WebSocket((location.protocol === 'https:' ? 'wss' : 'ws') + '://' + location.host + '/ws');
+      ws.onmessage = (ev) => {
+        let m; try { m = JSON.parse(ev.data); } catch (e) { return; }
+        if (m.topic === 'jay/tts/level') window.orbMsg(m.payload);
+        else if (m.topic === 'skill/persona/state') {
+          const p = m.payload || {}, a = p.active, pp = (p.personas || {})[a];
+          if (pp && pp.color) window.orbPersona(pp.color, pp.name || a);
+        }
+      };
+      ws.onclose = () => setTimeout(connect, 2000);
+    };
+    connect();
+  }
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,399 @@
+"""Main window + tray: wires the MQTT link, voice, player and pages together.
+Author: sugaredhat."""
+import logging
+import threading
+import time
+
+from PySide6.QtCore import Qt, QTimer, Signal, Slot, QSize
+from PySide6.QtGui import QAction, QActionGroup, QIcon, QPainter, QPixmap, QColor, QPen
+from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
+                               QMainWindow, QMenu, QMessageBox, QStackedWidget, QSystemTrayIcon, QVBoxLayout,
+                               QWidget)
+
+from ..audio import Player, Voice
+from ..config import DATA_DIR, load_mappings
+from ..hotkey import HoldHotkey
+from ..link import Link
+from . import theme
+from .home import HomePage
+from .overlay import OrbOverlay
+from .pages import ActivityPage, CommandsPage, DashboardPage, SettingsPage
+from .widgets import label
+
+log = logging.getLogger("jaypc.ui")
+OURS_S = 60   # replies within this long of a request from this PC belong to this PC
+
+PAGES = ["Home", "Dashboard", "Commands", "Activity", "Settings"]
+
+
+def mic_icon(color="#1c130a", size=28):
+    pm = QPixmap(size, size); pm.fill(Qt.transparent)
+    p = QPainter(pm); p.setRenderHint(QPainter.Antialiasing)
+    c = QColor(color); p.setPen(Qt.NoPen); p.setBrush(c)
+    w = size * 0.32
+    p.drawRoundedRect(size / 2 - w / 2, size * 0.1, w, size * 0.5, w / 2, w / 2)
+    pen = QPen(c, size * 0.08); pen.setCapStyle(Qt.RoundCap); p.setPen(pen); p.setBrush(Qt.NoBrush)
+    p.drawArc(int(size * 0.24), int(size * 0.22), int(size * 0.52), int(size * 0.5), 180 * 16, 180 * 16)
+    p.drawLine(int(size / 2), int(size * 0.72), int(size / 2), int(size * 0.88))
+    p.end()
+    return QIcon(pm)
+
+
+class MainWindow(QMainWindow):
+    _log_sig = Signal(str)
+
+    def __init__(self, cfg, version):
+        super().__init__()
+        self.cfg, self.version = cfg, version
+        self.setWindowTitle("JAY")
+        self.setWindowIcon(theme.persona_icon(64))
+        self.resize(1200, 800); self.setMinimumSize(900, 620)
+        self._quitting = False
+        self._local_maps = load_mappings()
+        self._persona_state = {}
+        self._speaking = False
+
+        # services
+        self.link = Link(cfg, lambda: self._local_maps)
+        self.voice = Voice()
+        self.player = Player()
+        self.hotkey = None
+
+        # ── layout ──
+        root = QWidget(); root.setObjectName("Root"); self.setCentralWidget(root)
+        h = QHBoxLayout(root); h.setContentsMargins(0, 0, 0, 0); h.setSpacing(0)
+        side = QFrame(); side.setObjectName("Sidebar"); side.setFixedWidth(210)
+        sl = QVBoxLayout(side); sl.setContentsMargins(0, 20, 0, 16); sl.setSpacing(8)
+        brand = QHBoxLayout(); brand.setContentsMargins(20, 0, 16, 14)
+        logo = QLabel(); logo.setPixmap(theme.persona_logo(36)); brand.addWidget(logo)
+        bt = QVBoxLayout(); bt.setSpacing(0)
+        bt.addWidget(label("JAY", "Brand")); bt.addWidget(label("PC agent", "BrandSub"))
+        brand.addLayout(bt); brand.addStretch(1); sl.addLayout(brand)
+        self.nav = QListWidget()
+        for p in PAGES:
+            QListWidgetItem(p, self.nav)
+        sl.addWidget(self.nav, 1)
+        self.pill = label("● offline", "Pill"); self.pill.setContentsMargins(20, 0, 12, 0); self.pill.setWordWrap(True)
+        sl.addWidget(self.pill)
+        sl.addWidget(label(f"   v{version}", "Faint"))
+        h.addWidget(side)
+
+        self.stack = QStackedWidget(); h.addWidget(self.stack, 1)
+        self.home = HomePage(cfg)
+        self.home.talk_btn.setText(""); self.home.talk_btn.setIcon(mic_icon()); self.home.talk_btn.setIconSize(QSize(28, 28))
+        self.dash = DashboardPage(cfg)
+        self.cmds = CommandsPage(self.link, lambda: self._local_maps, self._set_local_maps)
+        self.activity = ActivityPage(DATA_DIR / "jay-pc-agent.log")
+        self.settings = SettingsPage(cfg, version)
+        for w in (self.home, self.dash, self.cmds, self.activity, self.settings):
+            self.stack.addWidget(w)
+        self.nav.currentRowChanged.connect(self._goto)
+        self.nav.setCurrentRow(0)
+
+        self.overlay = OrbOverlay(cfg, self.link,
+                                  lambda: self.isVisible() and self.isActiveWindow() and not self.isMinimized())
+
+        # ── wiring ──
+        self._log_sig.connect(self.activity.add)
+        self.link.connected.connect(self._on_connected)
+        self.link.activity.connect(self.log)
+        self.link.tts_audio.connect(self._on_tts_audio)
+        self.link.reply_text.connect(self._on_reply_text)
+        self.link.orb_frame.connect(self._on_orb)
+        self.link.persona.connect(self._on_persona)
+
+        self.voice.status.connect(self.log)
+        self.voice.state.connect(self._on_voice_state)
+        self.voice.heard.connect(self._on_heard)
+        self.voice.woke.connect(self._on_woke)
+        self.voice.level.connect(self.home.meter.set_level)
+        self.voice.wake_sound.connect(self.player.chime)
+        self.player.playing.connect(self._on_playing)
+        self.player.status.connect(self.log)
+
+        self.home.talk.connect(self.talk_now)
+        self.home.persona_pick.connect(self._pick_persona)
+        self.home.setting.connect(self._quick_setting)
+        self.settings.saved.connect(self._on_settings_saved)
+        self.settings.theme_changed.connect(self.apply_theme)
+        self.settings.check_updates.connect(lambda: self.check_updates(manual=True))
+
+        self._build_tray()
+        self.apply_theme(cfg.get("ui", "theme", "dark"))
+        self.link.start()
+        self._apply_voice()
+        self._apply_hotkey()
+        QTimer.singleShot(4000, lambda: self.check_updates(manual=False))
+        self._greet_timer = QTimer(self); self._greet_timer.timeout.connect(self.home.sync_from_config)
+        self._greet_timer.start(10 * 60 * 1000)
+
+    # ── helpers ──────────────────────────────────────────────────────────────
+    def log(self, line):
+        log.info(line)
+        self._log_sig.emit(line)
+
+    def _ours(self):
+        return time.time() - self.link.last_request < OURS_S
+
+    def _persona(self, pid=None):
+        pid = pid or self._persona_state.get("active") or "jay"
+        p = (self._persona_state.get("personas") or {}).get(pid) or {}
+        return {"id": pid, "name": p.get("name") or pid.title(),
+                "color": p.get("color") or theme.PERSONA_COLORS.get(pid, "#ff7a1a")}
+
+    def _goto(self, i):
+        self.stack.setCurrentIndex(i)
+        page = self.stack.widget(i)
+        if page is self.dash:
+            self.dash.ensure()
+        elif page is self.cmds:
+            self.cmds.reload()
+        elif page is self.settings:
+            self.settings.load()
+
+    def show_page(self, name):
+        self.nav.setCurrentRow(PAGES.index(name))
+
+    def apply_theme(self, name):
+        QApplication.instance().setStyleSheet(theme.build_qss(name))
+        self.home.meter.update()
+
+    # ── services config ──────────────────────────────────────────────────────
+    def _apply_voice(self):
+        c = self.cfg
+        self.voice.configure(wake_enabled=c.flag("agent", "ww_enabled"),
+                             listen=c.get("agent", "ww_listen", "both"),
+                             sensitivity=c.num("agent", "ww_sensitivity", 5),
+                             device=(c.get("agent", "input_device") or None),
+                             stt_url=c.stt_url, chime=c.flag("agent", "wake_sound"))
+        self._refresh_tray()
+
+    def _apply_hotkey(self):
+        if self.hotkey:
+            self.hotkey.stop(); self.hotkey = None
+        if self.cfg.flag("agent", "ptt_enabled"):
+            self.hotkey = HoldHotkey(self.cfg.get("agent", "hotkey", "ctrl+alt+j"),
+                                     self.voice.ptt_down, self.voice.ptt_up, self.log)
+            self.hotkey.start()
+        self.home.refresh_status()
+
+    def _quick_setting(self, sec, key, val):
+        if key == "commands_enabled":
+            self.link.commands_enabled = val == "true"
+            self.log("PC commands " + ("on" if self.link.commands_enabled else "paused"))
+            self._refresh_tray()
+            return
+        self.cfg.set(sec, key, val); self.cfg.save()
+        if key in ("ww_enabled", "ww_listen", "ww_sensitivity"):
+            self._apply_voice()
+        self.home.refresh_status()
+        self._refresh_tray()
+
+    def _on_settings_saved(self, changed):
+        if "broker" in changed:
+            self.link.start()
+        if "web" in changed:
+            self.dash.reload()
+        if changed & {"voice", "broker"}:
+            self._apply_voice()
+        if "hotkey" in changed:
+            self._apply_hotkey()
+        self.home.sync_from_config()
+        self._refresh_tray()
+
+    def _set_local_maps(self, rows):
+        self._local_maps = rows
+
+    # ── events ───────────────────────────────────────────────────────────────
+    @Slot(bool, str)
+    def _on_connected(self, up, detail):
+        color = theme.TOK["success"] if up else theme.TOK["danger"]
+        self.pill.setText(f"<span style='color:{color}'>●</span> {'online' if up else 'offline'}")
+        self.pill.setToolTip(detail)
+        self.home.set_connection(up, detail)
+        if self.tray:
+            self.tray.setToolTip(f"JAY — {'connected' if up else detail}")
+
+    def talk_now(self):
+        self.player.stop()
+        self.voice.listen_now()
+
+    def _on_woke(self, pid):
+        if pid != self._persona_state.get("active"):
+            self.link.set_persona(pid)
+        self.player.stop()                  # barge in over a reply that's still playing
+
+    def _on_heard(self, text):
+        if self.link.send_text(text):
+            self.home.add_message("You", text, theme.TOK["text"])
+            self.log(f'Sent: "{text}"')
+        else:
+            self.log(f'Not connected, couldn\'t send: "{text}"')
+
+    def _on_reply_text(self, text):
+        p = self._persona()
+        self.home.add_message(p["name"], text, p["color"], dim=not self._ours())
+
+    def _on_tts_audio(self, wav):
+        mode = self.cfg.get("agent", "reply_mode", "pc")
+        if mode == "all" or (mode == "pc" and self._ours()):
+            self.player.play(wav)
+
+    def _on_playing(self, on):
+        self.voice.set_muted(on)            # don't let our own speakers trigger the wake word
+
+    def _on_orb(self, p):
+        speaking = bool(p.get("speaking"))
+        if speaking != self._speaking:
+            self._speaking = speaking
+            self.home.set_speaking(speaking)
+        if self.isVisible() and not self.isMinimized():
+            self.home.orb.feed(p)
+        self.overlay.handle(p)
+
+    def _on_persona(self, state):
+        self._persona_state = state or {}
+        p = self._persona()
+        self.home.set_personas(state.get("personas") or {}, p["id"])
+        self.overlay.set_persona(p["color"], p["name"])
+
+    def _pick_persona(self, pid):
+        if not self.link.set_persona(pid):
+            self.log("Not connected; can't switch persona")
+
+    def _on_voice_state(self, s):
+        self.home.set_voice_state(s)
+        self._refresh_tray()
+
+    # ── tray ─────────────────────────────────────────────────────────────────
+    def _build_tray(self):
+        self.tray = None
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            return
+        self.tray = QSystemTrayIcon(theme.persona_icon(32), self)
+        m = QMenu()
+        m.addAction("Open JAY", self.show_window)
+        m.addAction("Talk now", self.talk_now)
+        m.addSeparator()
+        self.a_ww = QAction("Wake word on", m, checkable=True)
+        self.a_ww.toggled.connect(lambda on: self._tray_set("ww_enabled", "true" if on else "false"))
+        m.addAction(self.a_ww)
+        lm = m.addMenu("Listen for")
+        self.listen_group = QActionGroup(lm)
+        self.a_listen = {}
+        for text, v in (("Hey Jay and hey Nova", "both"), ("Hey Jay only", "jay"), ("Hey Nova only", "nova")):
+            a = QAction(text, lm, checkable=True)
+            a.triggered.connect(lambda _=False, v=v: self._tray_set("ww_listen", v))
+            self.listen_group.addAction(a); lm.addAction(a); self.a_listen[v] = a
+        rm = m.addMenu("Play replies")
+        self.reply_group = QActionGroup(rm)
+        self.a_reply = {}
+        for text, v in (("For this PC's requests", "pc"), ("For everything", "all"), ("Off", "off")):
+            a = QAction(text, rm, checkable=True)
+            a.triggered.connect(lambda _=False, v=v: self._tray_set("reply_mode", v))
+            self.reply_group.addAction(a); rm.addAction(a); self.a_reply[v] = a
+        self.a_cmds = QAction("Allow PC commands", m, checkable=True, checked=True)
+        self.a_cmds.toggled.connect(lambda on: self._quick_setting("agent", "commands_enabled", "true" if on else "false"))
+        m.addAction(self.a_cmds)
+        m.addSeparator()
+        m.addAction("Settings", lambda: (self.show_window(), self.show_page("Settings")))
+        m.addAction("Quit JAY", self.quit_app)
+        self.tray.setContextMenu(m)
+        self.tray.activated.connect(lambda r: self.show_window() if r in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick) else None)
+        self.tray.show()
+        self._tray_menu = m
+
+    def _tray_set(self, key, val):
+        self.cfg.set("agent", key, val); self.cfg.save()
+        if key in ("ww_enabled", "ww_listen"):
+            self._apply_voice()
+        self.home.sync_from_config()
+        self._refresh_tray()
+
+    def _refresh_tray(self):
+        if not self.tray:
+            return
+        c = self.cfg
+        for w in (self.a_ww, self.a_cmds):
+            w.blockSignals(True)
+        self.a_ww.setChecked(c.flag("agent", "ww_enabled"))
+        self.a_cmds.setChecked(self.link.commands_enabled)
+        for w in (self.a_ww, self.a_cmds):
+            w.blockSignals(False)
+        a = self.a_listen.get(c.get("agent", "ww_listen", "both"))
+        if a:
+            a.setChecked(True)
+        a = self.a_reply.get(c.get("agent", "reply_mode", "pc"))
+        if a:
+            a.setChecked(True)
+        listening = c.flag("agent", "ww_enabled") and self.voice._state in ("listening", "capturing")
+        self.tray.setIcon(theme.persona_icon(32, listening))
+
+    # ── window lifecycle ─────────────────────────────────────────────────────
+    def show_window(self):
+        self.showNormal(); self.raise_(); self.activateWindow()
+
+    def closeEvent(self, e):
+        if not self._quitting and self.cfg.flag("agent", "background") and self.tray:
+            e.ignore(); self.hide()
+            if not getattr(self, "_told", False):
+                self._told = True
+                self.tray.showMessage("JAY is still running", "Wake word and replies keep working. "
+                                      "Right-click the tray icon to quit.", theme.persona_icon(32), 4000)
+            return
+        self.quit_app()
+
+    def quit_app(self):
+        self._quitting = True
+        try:
+            if self.hotkey:
+                self.hotkey.stop()
+            self.voice.shutdown()
+            self.player.shutdown()
+            self.link.stop()
+        except Exception:
+            pass
+        if self.tray:
+            self.tray.hide()
+        QApplication.quit()
+
+    # ── updates ──────────────────────────────────────────────────────────────
+    _upd = Signal(bool, bool, str, str)
+
+    def check_updates(self, manual=False):
+        try:
+            import updater
+        except Exception:
+            if manual:
+                QMessageBox.information(self, "Updates", "Updater not available in this build.")
+            return
+        if not getattr(self, "_upd_wired", False):
+            self._upd.connect(self._on_update); self._upd_wired = True
+
+        def work():
+            try:
+                latest = updater.check_latest()
+                avail = bool(latest) and updater.is_newer(latest["tag"], self.version) and bool(latest["asset_url"])
+                self._upd.emit(manual, avail, (latest or {}).get("tag", ""), (latest or {}).get("asset_url") or "")
+            except Exception as exc:
+                self.log(f"Update check failed: {exc}")
+                if manual:
+                    self._upd.emit(True, False, "", "")
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_update(self, manual, avail, tag, url):
+        if avail:
+            if QMessageBox.question(self, "Update available",
+                                    f"Version {tag} is out (you have {self.version}). Install it now?") == QMessageBox.Yes:
+                def work():
+                    try:
+                        import updater
+                        path = updater.download_installer(url)
+                        self.log("Launching installer…")
+                        updater.launch_installer(path)
+                        QTimer.singleShot(0, self.quit_app)
+                    except Exception as exc:
+                        self.log(f"Update failed: {exc}")
+                threading.Thread(target=work, daemon=True).start()
+        elif manual:
+            QMessageBox.information(self, "Up to date", f"You're on the latest version ({self.version}).")

@@ -31,7 +31,7 @@ a = Analysis(
     ['app.py'],
     pathex=[],
     binaries=sd_bins + ort_bins,
-    datas=sd_data + oww_data + ww_models + ww_features,
+    datas=sd_data + oww_data + ww_models + ww_features + [('jaypc/ui/orb', 'jaypc/ui/orb')],
     hiddenimports=[
         'paho.mqtt.client',
         'pynput.keyboard._win32',
@@ -52,6 +52,7 @@ a = Analysis(
         'PySide6.QtOpenGL',
         'PySide6.QtPositioning',
         'screen',  # screen-vision-v1
+        'jaypc', 'jaypc.ui', 'jaypc.ui.window',
         'mss', 'mss.windows',
         'PIL.Image', 'PIL.JpegImagePlugin',
         'pynput.keyboard', 'pynput.mouse',
