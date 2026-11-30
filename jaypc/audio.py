@@ -392,10 +392,10 @@ def decode_wav(wav_bytes):
     return audio, sr
 
 
-def chime_wave(sr=24000, vol=0.18):
-    """Two soft rising blips."""
+def chime_wave(sr=24000, vol=0.18, freqs=(880, 1320)):
+    """Two soft blips: (880, 1320) = listening, (1047, 1568) = done."""
     out = []
-    for f in (880, 1320):
+    for f in freqs:
         t = np.arange(int(sr * 0.07)) / sr
         env = np.sin(np.pi * t / t[-1]) ** 2
         out.append(np.sin(2 * np.pi * f * t) * env)
@@ -423,6 +423,10 @@ class Player(QObject):
     def chime(self):
         if self.q.empty():
             self.q.put(("chime", None, self._gen))
+
+    def done(self):
+        """Short 'done' blip for commands confirmed without speech."""
+        self.q.put(("done", None, self._gen))
 
     def stop(self):
         """Drop everything queued so far and cut the current clip."""
@@ -456,6 +460,8 @@ class Player(QObject):
                 import sounddevice as sd
                 if kind == "chime":
                     audio, sr = chime_wave()
+                elif kind == "done":
+                    audio, sr = chime_wave(vol=0.16, freqs=(1047, 1568))
                 else:
                     audio, sr = decode_wav(data)
                     if not busy:

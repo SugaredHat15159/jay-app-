@@ -105,6 +105,7 @@ class MainWindow(QMainWindow):
         self.link.reply_text.connect(self._on_reply_text)
         self.link.orb_frame.connect(self._on_orb)
         self.link.persona.connect(self._on_persona)
+        self.link.ack.connect(self._on_ack)
 
         self.voice.status.connect(self.log)
         self.voice.state.connect(self._on_voice_state)
@@ -290,6 +291,25 @@ class MainWindow(QMainWindow):
         if self.isVisible() and not self.isMinimized():
             self.home.orb.feed(p)
         self.overlay.handle(p)
+
+    def _on_ack(self, a):
+        """quiet-confirm-v1: a quick command finished without a spoken reply."""
+        ours = self._ours()
+        p = self._persona()
+        if a.get("text"):
+            self.home.add_message(p["name"], "✓ " + a["text"], p["color"], dim=not ours)
+        if not ours:
+            return
+        if self.cfg.get("agent", "reply_mode", "pc") != "off":
+            self.player.done()
+        self._ack = None
+        self._ack_timer.stop()
+        flash = {"speaking": True, "level": 0.85, "color": p["color"], "name": p["name"]}
+        self.overlay.feed_local(flash); self.home.orb.feed(flash)
+        def settle():
+            self.overlay.end_soon(700)
+            self.home.orb.feed({"speaking": False, "level": 0})
+        QTimer.singleShot(260, settle)
 
     def _on_persona(self, state):
         self._persona_state = state or {}

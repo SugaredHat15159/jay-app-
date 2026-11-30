@@ -36,6 +36,7 @@ class Link(QObject):
     reply_text = Signal(str)             # what Jay/Nova is saying
     orb_frame = Signal(dict)             # jay/tts/level payload
     persona = Signal(dict)               # skill/persona/state payload
+    ack = Signal(dict)                   # jay/ack: quick command done, no speech (quiet-confirm-v1)
 
     def __init__(self, cfg, get_local_mappings):
         super().__init__()
@@ -95,7 +96,7 @@ class Link(QObject):
         self.is_up = True
         subs = [("pc/command", 1), (f"pc/command/{self.name}", 1), ("tts/audio", 1),
                 ("tts/request", 1), ("jay/tts/level", 0), ("skill/persona/state", 1),
-                ("skill/globalmap/state", 1), ("stt/text", 1)]
+                ("skill/globalmap/state", 1), ("stt/text", 1), ("jay/ack", 1)]
         client.subscribe(subs)
         host = self.cfg.get("broker", "host")
         self.connected.emit(True, f"{host} as '{self.name}'")
@@ -113,6 +114,10 @@ class Link(QObject):
                 p = json.loads(msg.payload)
                 if isinstance(p, dict):
                     self.orb_frame.emit(p)
+            elif t == "jay/ack":
+                p = json.loads(msg.payload or b"{}")
+                if isinstance(p, dict):
+                    self.ack.emit(p)
             elif t == "tts/audio":
                 self.tts_audio.emit(bytes(msg.payload))
             elif t == "tts/request":
