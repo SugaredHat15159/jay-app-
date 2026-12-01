@@ -12,10 +12,11 @@ from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QListW
 
 from ..audio import Player, Voice
 from ..config import DATA_DIR, load_mappings
-from ..hotkey import HoldHotkey
+from ..hotkey import HoldHotkey, ShortcutKeys
 from ..link import Link
 from . import theme
 from .home import HomePage
+from .canvas import OverlayController
 from .overlay import OrbOverlay
 from .pages import ActivityPage, CommandsPage, DashboardPage, SettingsPage
 from .widgets import label
@@ -41,6 +42,7 @@ def mic_icon(color="#1c130a", size=28):
 
 class MainWindow(QMainWindow):
     _log_sig = Signal(str)
+    _overlay_sig = Signal(dict)     # overlay-v1: shortcut thread -> Qt thread
 
     def __init__(self, cfg, version):
         super().__init__()
@@ -97,8 +99,13 @@ class MainWindow(QMainWindow):
         self.overlay = OrbOverlay(cfg, self.link,
                                   lambda: self.isVisible() and self.isActiveWindow() and not self.isMinimized())
 
+        self.canvas = OverlayController(cfg)          # overlay-v1
+        self.shortcuts = None
+
         # ── wiring ──
         self._log_sig.connect(self.activity.add)
+        self._overlay_sig.connect(self._overlay)
+        self.link.overlay.connect(self._overlay)
         self.link.connected.connect(self._on_connected)
         self.link.activity.connect(self.log)
         self.link.tts_audio.connect(self._on_tts_audio)
@@ -129,6 +136,7 @@ class MainWindow(QMainWindow):
         self.link.start()
         self._apply_voice()
         self._apply_hotkey()
+        self._apply_shortcuts()
         QTimer.singleShot(4000, lambda: self.check_updates(manual=False))
         self._ack_timer = QTimer(self); self._ack_timer.setInterval(40)
         self._ack_timer.timeout.connect(self._ack_tick)
@@ -165,6 +173,8 @@ class MainWindow(QMainWindow):
     def apply_theme(self, name):
         QApplication.instance().setStyleSheet(theme.build_qss(name))
         self.home.meter.update()
+        if hasattr(self, "canvas"):
+            self.canvas.restyle()
 
     # ── services config ──────────────────────────────────────────────────────
     def _apply_voice(self):
@@ -184,6 +194,31 @@ class MainWindow(QMainWindow):
                                      self.voice.ptt_down, self.voice.ptt_up, self.log)
             self.hotkey.start()
         self.home.refresh_status()
+
+    def _apply_shortcuts(self):
+        """overlay-v1: ctrl+alt+o clipboard overlay, ctrl+alt+w whiteboard, ctrl+alt+l lock."""
+        if self.shortcuts:
+            self.shortcuts.stop(); self.shortcuts = None
+        if not self.cfg.flag("agent", "overlay_keys"):
+            return
+        c, emit = self.cfg, self._overlay_sig.emit
+        self.shortcuts = ShortcutKeys({
+            c.get("agent", "key_overlay", "ctrl+alt+o"): lambda: emit({"action": "overlay_toggle", "which": "image"}),
+            c.get("agent", "key_board", "ctrl+alt+w"): lambda: emit({"action": "overlay_toggle", "which": "whiteboard"}),
+            c.get("agent", "key_lock", "ctrl+alt+l"): lambda: emit({"action": "overlay_lock"}),
+        }, self.log)
+        self.shortcuts.start()
+
+    def _overlay(self, a):
+        res = self.canvas.handle(a)
+        if a.get("action") != "show_text":
+            self.log(f"Overlay {a.get('action')}: {res}")
+
+    def _cards_for(self, ours):
+        mode = (self.cfg.get("agent", "card_mode", "pc") or "pc").lower()
+        if mode == "off" or (mode == "pc" and not ours):
+            return False
+        return not (self.isVisible() and self.isActiveWindow() and not self.isMinimized())
 
     def _quick_setting(self, sec, key, val):
         if key == "commands_enabled":
@@ -270,7 +305,10 @@ class MainWindow(QMainWindow):
 
     def _on_reply_text(self, text):
         p = self._persona()
-        self.home.add_message(p["name"], text, p["color"], dim=not self._ours())
+        ours = self._ours()
+        self.home.add_message(p["name"], text, p["color"], dim=not ours)
+        if self._cards_for(ours):                       # overlay-v1: quiet reply card
+            self.canvas.toasts.show(p["name"], text, p["color"])
 
     def _on_tts_audio(self, wav):
         mode = self.cfg.get("agent", "reply_mode", "pc")
@@ -369,6 +407,19 @@ class MainWindow(QMainWindow):
         self.a_cmds = QAction("Allow PC commands", m, checkable=True, checked=True)
         self.a_cmds.toggled.connect(lambda on: self._quick_setting("agent", "commands_enabled", "true" if on else "false"))
         m.addAction(self.a_cmds)
+        om = m.addMenu("Overlay")                       # overlay-v1
+        om.addAction("Clipboard image  (Ctrl+Alt+O)", lambda: self._overlay({"action": "overlay_clipboard"}))
+        om.addAction("Open image file…", lambda: self._overlay({"action": "overlay_image"}))
+        om.addAction("Whiteboard  (Ctrl+Alt+W)", lambda: self._overlay({"action": "whiteboard"}))
+        om.addAction("Lock / unlock  (Ctrl+Alt+L)", lambda: self._overlay({"action": "overlay_lock"}))
+        om.addAction("Close overlays", lambda: self._overlay({"action": "overlay_close"}))
+        cm = m.addMenu("Reply cards")
+        self.card_group = QActionGroup(cm)
+        self.a_card = {}
+        for text, v in (("For this PC's requests", "pc"), ("For everything", "all"), ("Off", "off")):
+            a = QAction(text, cm, checkable=True)
+            a.triggered.connect(lambda _=False, v=v: self._tray_set("card_mode", v))
+            self.card_group.addAction(a); cm.addAction(a); self.a_card[v] = a
         m.addSeparator()
         m.addAction("Settings", lambda: (self.show_window(), self.show_page("Settings")))
         m.addAction("Quit JAY", self.quit_app)
@@ -400,6 +451,9 @@ class MainWindow(QMainWindow):
         a = self.a_reply.get(c.get("agent", "reply_mode", "pc"))
         if a:
             a.setChecked(True)
+        a = self.a_card.get(c.get("agent", "card_mode", "pc"))
+        if a:
+            a.setChecked(True)
         listening = c.flag("agent", "ww_enabled") and self.voice._state in ("listening", "capturing")
         self.tray.setIcon(theme.persona_icon(32, listening))
 
@@ -422,6 +476,9 @@ class MainWindow(QMainWindow):
         try:
             if self.hotkey:
                 self.hotkey.stop()
+            if self.shortcuts:
+                self.shortcuts.stop()
+            self.canvas.shutdown()
             self.voice.shutdown()
             self.player.shutdown()
             self.link.stop()

@@ -87,3 +87,46 @@ class HoldHotkey:
         if self._held and not combo_satisfied(self._pressed, self.target):
             self._held = False
             self.on_up()
+
+
+# ── overlay shortcuts (overlay-v1) ───────────────────────────────────────────
+def to_pynput(spec):
+    """'ctrl+alt+o' -> '<ctrl>+<alt>+o' (pynput GlobalHotKeys format)."""
+    out = []
+    for p in (spec or "").lower().split("+"):
+        p = p.strip()
+        if not p:
+            continue
+        if p in ("ctrl", "alt", "shift", "cmd", "win"):
+            out.append("<cmd>" if p == "win" else f"<{p}>")
+        elif len(p) == 1:
+            out.append(p)
+        else:
+            out.append(f"<{p}>")
+    return "+".join(out)
+
+
+class ShortcutKeys:
+    """Press-once global shortcuts. Callbacks run on pynput's thread."""
+
+    def __init__(self, mapping, on_status=None):
+        self.mapping = {to_pynput(k): fn for k, fn in mapping.items() if k}
+        self.on_status = on_status or (lambda s: None)
+        self._l = None
+
+    def start(self):
+        try:
+            from pynput import keyboard
+            self._l = keyboard.GlobalHotKeys(self.mapping)
+            self._l.daemon = True
+            self._l.start()
+        except Exception as exc:
+            self.on_status(f"Overlay shortcuts unavailable: {exc}")
+
+    def stop(self):
+        try:
+            if self._l:
+                self._l.stop()
+        except Exception:
+            pass
+        self._l = None

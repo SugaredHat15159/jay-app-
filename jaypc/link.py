@@ -19,6 +19,9 @@ import time
 import paho.mqtt.client as mqtt
 from PySide6.QtCore import QObject, Signal
 
+OVERLAY_ACTIONS = {"overlay_clipboard", "overlay_image", "overlay_file", "whiteboard", "overlay_opacity",
+                   "overlay_lock", "overlay_close", "show_text", "overlay_toggle"}
+
 from . import commands
 
 log = logging.getLogger("jaypc.link")
@@ -37,6 +40,7 @@ class Link(QObject):
     orb_frame = Signal(dict)             # jay/tts/level payload
     persona = Signal(dict)               # skill/persona/state payload
     ack = Signal(dict)                   # jay/ack: quick command done, no speech (quiet-confirm-v1)
+    overlay = Signal(dict)               # overlay-v1: image / whiteboard / text card actions
 
     def __init__(self, cfg, get_local_mappings):
         super().__init__()
@@ -159,6 +163,11 @@ class Link(QObject):
         if not self.commands_enabled:
             self.activity.emit(f"Ignored command (commands paused): {act}")
             self._status("disabled")
+            return
+        if act in OVERLAY_ACTIONS:           # overlay-v1: GUI work happens on the Qt thread
+            self.overlay.emit(dict(payload))
+            self.activity.emit(f"Overlay: {act}")
+            self._status(f"overlay: {act}")
             return
         result = commands.execute(payload, self.mappings())
         self.activity.emit(f"Command {act}: {result}")

@@ -31,6 +31,13 @@ DEFAULTS = {
         "reply_mode": "pc",           # pc | all | off
         "orb_mode": "pc",             # pc | all | off
         "orb_pos": "right",           # right | bottom-right | top-right | left
+        # on-screen (overlay-v1)
+        "card_mode": "pc",            # reply cards: pc | all | off
+        "card_pos": "top-right",      # top-right | bottom-right | top-left | bottom-left
+        "overlay_keys": "true",
+        "key_overlay": "ctrl+alt+o",  # clipboard image overlay on/off
+        "key_board": "ctrl+alt+w",    # whiteboard on/off
+        "key_lock": "ctrl+alt+l",     # lock/unlock (click-through) all overlays
         # privacy / control
         "screen_enabled": "true",
         "control_enabled": "false",
