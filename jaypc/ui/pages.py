@@ -2,6 +2,7 @@
 import time
 
 from PySide6.QtCore import Qt, Signal, QUrl
+from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFormLayout, QFrame, QHBoxLayout,
                                QHeaderView, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton,
                                QScrollArea, QSlider, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
@@ -9,6 +10,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFormLay
 from .. import commands
 from ..config import save_mappings
 from .home import LISTEN_OPTS, REPLY_MODES
+from .canvas import CARD_POSITIONS, CARD_SECONDS
 from .overlay import ORB_MODES, ORB_POSITIONS
 from .widgets import HAVE_WEBENGINE, QWebEngineView, Segmented, Toggle, card, label
 
@@ -44,6 +46,7 @@ class SettingsPage(QWidget):
     saved = Signal(set)          # set of changed sections, e.g. {"broker","voice"}
     theme_changed = Signal(str)
     check_updates = Signal()
+    test_card = Signal(str, str, str)   # pos, monitor, seconds (unsaved preview)
 
     def __init__(self, cfg, version):
         super().__init__()
@@ -119,6 +122,44 @@ class SettingsPage(QWidget):
         fm.addRow("Show the side orb for", self.orb_mode)
         fm.addRow("Side orb position", self.orb_pos)
 
+        # text cards (separate from the orb)
+        fm = form_card("Text cards on screen")
+        self.card_on = Toggle(a.get("card_mode", "pc") != "off")
+        self.card_scope = QComboBox()
+        for t, v in (("This PC's requests", "pc"), ("Everything Jay and Nova say", "all")):
+            self.card_scope.addItem(t, v)
+        self.card_pos = QComboBox()
+        for t, v in CARD_POSITIONS:
+            self.card_pos.addItem(t, v)
+        self.card_mon = QComboBox()
+        self.card_secs = QComboBox()
+        for t, v in CARD_SECONDS:
+            self.card_secs.addItem(t, v)
+        self.card_open = Toggle(cfg.flag("agent", "card_when_open"))
+        test = QPushButton("Show a test card"); test.setObjectName("Ghost")
+        test.clicked.connect(lambda: self.test_card.emit(self.card_pos.currentData(), self.card_mon.currentData(),
+                                                         self.card_secs.currentData()))
+        tr = QHBoxLayout(); tr.addWidget(label("Try your choices before saving", "Faint")); tr.addStretch(1); tr.addWidget(test)
+        self.card_on.toggled.connect(self._card_enable)
+        fm.addRow("Show replies as text cards", self.card_on)
+        fm.addRow("Show cards for", self.card_scope)
+        fm.addRow("Position", self.card_pos)
+        fm.addRow("Screen", self.card_mon)
+        fm.addRow("Stay up for", self.card_secs)
+        fm.addRow("Also while the JAY window is open", self.card_open)
+        fm.addRow("", tr)
+        self._load_cards()
+
+        # PC commands spoken to this PC
+        fm = form_card("Voice commands for this PC")
+        self.local = Toggle(cfg.flag("agent", "local_cmds"))
+        self.okeys = Toggle(cfg.flag("agent", "overlay_keys"))
+        fm.addRow("Handle these right here", self.local)
+        fm.addRow("", label("Whiteboard, “overlay my clipboard”, “lock the overlay”, “put a note on my screen "
+                             "saying…”, “lock my computer”, “set the PC volume to 40”, “take a screenshot”, "
+                             "“what's my battery”. Everything else still goes to JAY.", "Faint", wrap=True))
+        fm.addRow("Overlay shortcuts (Ctrl+Alt+O / W / L)", self.okeys)
+
         # privacy
         fm = form_card("Screen and control")
         self.screen = Toggle(cfg.flag("agent", "screen_enabled"))
@@ -141,6 +182,30 @@ class SettingsPage(QWidget):
         row = QHBoxLayout(); row.addStretch(1); row.addWidget(save)
         lay.addLayout(row); lay.addStretch(1)
 
+    def _card_enable(self, on):
+        for w in (self.card_scope, self.card_pos, self.card_mon, self.card_secs, self.card_open):
+            w.setEnabled(on)
+
+    def _load_cards(self):
+        a = self.cfg.cp["agent"]
+        mode = a.get("card_mode", "pc")
+        self.card_on.setChecked(mode != "off")
+        scope = mode if mode != "off" else a.get("card_scope", "pc")
+        self.card_scope.setCurrentIndex(max(0, self.card_scope.findData(scope)))
+        self.card_pos.setCurrentIndex(max(0, self.card_pos.findData(a.get("card_pos", "top-right"))))
+        self.card_mon.clear()
+        self.card_mon.addItem("Wherever the mouse is", "cursor")
+        self.card_mon.addItem("Main screen", "primary")
+        ss = QGuiApplication.screens()
+        if len(ss) > 1:
+            for i, s in enumerate(ss, 1):
+                g = s.geometry()
+                self.card_mon.addItem(f"Screen {i} ({g.width()}x{g.height()})", str(i))
+        self.card_mon.setCurrentIndex(max(0, self.card_mon.findData(a.get("card_monitor", "cursor"))))
+        self.card_secs.setCurrentIndex(max(0, self.card_secs.findData(a.get("card_seconds", "auto"))))
+        self.card_open.setChecked(self.cfg.flag("agent", "card_when_open"))
+        self._card_enable(self.card_on.isChecked())
+
     def _theme(self, name):
         self.cfg.set("ui", "theme", name); self.cfg.save(); self.theme_changed.emit(name)
 
@@ -154,6 +219,8 @@ class SettingsPage(QWidget):
         self.orb_mode.setCurrentIndex(max(0, self.orb_mode.findData(a.get("orb_mode", "pc"))))
         self.screen.setChecked(self.cfg.flag("agent", "screen_enabled"))
         self.control.setChecked(self.cfg.flag("agent", "control_enabled"))
+        self._load_cards()
+        self.local.setChecked(self.cfg.flag("agent", "local_cmds"))
 
     def save(self):
         c, changed = self.cfg, set()
@@ -181,6 +248,14 @@ class SettingsPage(QWidget):
         put("agent", "reply_mode", self.reply.currentData(), "replies")
         put("agent", "orb_mode", self.orb_mode.currentData(), "replies")
         put("agent", "orb_pos", self.orb_pos.currentData(), "replies")
+        put("agent", "card_scope", self.card_scope.currentData(), "cards")
+        put("agent", "card_mode", self.card_scope.currentData() if self.card_on.isChecked() else "off", "cards")
+        put("agent", "card_pos", self.card_pos.currentData(), "cards")
+        put("agent", "card_monitor", self.card_mon.currentData(), "cards")
+        put("agent", "card_seconds", self.card_secs.currentData(), "cards")
+        put("agent", "card_when_open", self.card_open.isChecked(), "cards")
+        put("agent", "local_cmds", self.local.isChecked(), "local")
+        put("agent", "overlay_keys", self.okeys.isChecked(), "shortcuts")
         put("agent", "screen_enabled", self.screen.isChecked(), "privacy")
         put("agent", "control_enabled", self.control.isChecked(), "privacy")
         put("agent", "background", self.bg.isChecked(), "app")

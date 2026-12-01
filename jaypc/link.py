@@ -20,7 +20,7 @@ import paho.mqtt.client as mqtt
 from PySide6.QtCore import QObject, Signal
 
 OVERLAY_ACTIONS = {"overlay_clipboard", "overlay_image", "overlay_file", "whiteboard", "overlay_opacity",
-                   "overlay_lock", "overlay_close", "show_text", "overlay_toggle"}
+                   "overlay_lock", "overlay_close", "show_text", "overlay_toggle", "system"}
 
 from . import commands
 

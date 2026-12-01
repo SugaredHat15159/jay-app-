@@ -33,7 +33,12 @@ DEFAULTS = {
         "orb_pos": "right",           # right | bottom-right | top-right | left
         # on-screen (overlay-v1)
         "card_mode": "pc",            # reply cards: pc | all | off
-        "card_pos": "top-right",      # top-right | bottom-right | top-left | bottom-left
+        "card_pos": "top-right",      # top-right | top-center | top-left | bottom-right | bottom-center | bottom-left
+        "card_scope": "pc",           # remembered pc | all while cards are switched off
+        "card_monitor": "cursor",     # cursor | primary | 1 | 2 ..
+        "card_seconds": "auto",       # auto | 5 | 10 | 20 | 30 | 60
+        "card_when_open": "false",    # also show cards while the JAY window is in front
+        "local_cmds": "true",         # pc-verbs-v1: handle overlay/lock/volume/etc. on this PC
         "overlay_keys": "true",
         "key_overlay": "ctrl+alt+o",  # clipboard image overlay on/off
         "key_board": "ctrl+alt+w",    # whiteboard on/off

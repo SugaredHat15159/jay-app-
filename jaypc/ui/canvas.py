@@ -641,13 +641,21 @@ class Toast(QWidget):
         self.hovered = False
 
 
+CARD_POSITIONS = [("Top right", "top-right"), ("Top centre", "top-center"), ("Top left", "top-left"),
+                  ("Bottom right", "bottom-right"), ("Bottom centre", "bottom-center"), ("Bottom left", "bottom-left")]
+CARD_SECONDS = [("Depends on length", "auto"), ("5 seconds", "5"), ("10 seconds", "10"), ("20 seconds", "20"),
+                ("30 seconds", "30"), ("1 minute", "60")]
+
+
 class ToastManager(QObject):
     MAX = 4
 
-    def __init__(self, cfg):
+    def __init__(self, cfg, orb_rect=None):
         super().__init__()
         self.cfg = cfg
         self.items = []
+        self.orb_rect = orb_rect or (lambda: None)    # visible side-orb geometry, to keep clear of it
+        self._override = None                         # settings preview: {"pos", "monitor", "seconds"}
 
     @staticmethod
     def seconds_for(text):
@@ -658,7 +666,10 @@ class ToastManager(QObject):
         if not text:
             return None
         color = color or theme.TOK["accent"]
-        t = Toast(title or "JAY", text, color, seconds or self.seconds_for(text))
+        if not seconds:
+            pref = str(self._opt("seconds", "card_seconds", "auto")).lower()
+            seconds = float(pref) if pref.replace(".", "", 1).isdigit() else self.seconds_for(text)
+        t = Toast(title or "JAY", text, color, seconds)
         t.done.connect(self._remove)
         self.items.append(t)
         while len([i for i in self.items if not i.pinned]) > self.MAX:
@@ -671,21 +682,48 @@ class ToastManager(QObject):
         self.layout()
         return t
 
+    def _opt(self, key, cfg_key, default):
+        if self._override and self._override.get(key) is not None:
+            return self._override[key]
+        return self.cfg.get("agent", cfg_key, default) or default
+
+    def preview(self, pos, monitor, seconds, color=None):
+        """Settings 'Test' button: show one card with unsaved choices."""
+        self._override = {"pos": pos, "monitor": monitor, "seconds": seconds}
+        t = self.show("Test card", "Replies from Jay and Nova will appear here. Pin to keep, x to close.",
+                      color)
+        self.layout()
+        if t is not None:
+            t.done.connect(lambda *_: setattr(self, "_override", None))
+        return t
+
     def _remove(self, t):
         if t in self.items:
             self.items.remove(t)
         self.layout()
 
     def layout(self):
-        scr = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
+        scr = pick_screen(self._opt("monitor", "card_monitor", "cursor"))
         g = scr.availableGeometry()
-        pos = (self.cfg.get("agent", "card_pos", "top-right") or "top-right").lower()
+        pos = str(self._opt("pos", "card_pos", "top-right")).lower()
         m, gap = 16, 10
         top = pos.startswith("top")
+        w = self.items[0].width() if self.items else 380
+        if pos.endswith("right"):
+            x = g.right() - w - m
+        elif pos.endswith("center") or pos.endswith("centre"):
+            x = g.center().x() - w // 2
+        else:
+            x = g.left() + m
+        # keep clear of the side orb if it is up in the same spot
+        orb = self.orb_rect()
+        if orb is not None and g.intersects(orb):
+            col = QRect(x, g.top(), w, g.height())
+            if col.intersects(orb):
+                x = orb.left() - w - gap if orb.center().x() > g.center().x() else orb.right() + gap
         y = g.top() + m if top else g.bottom() - m
         for t in reversed(self.items):               # newest nearest the edge
             h = t.sizeHint().height(); t.resize(t.width(), h)
-            x = g.right() - t.width() - m if pos.endswith("right") else g.left() + m
             if top:
                 t.move(x, y); y += h + gap
             else:
@@ -706,12 +744,12 @@ class OverlayController(QObject):
     ACTIONS = {"overlay_clipboard", "overlay_image", "overlay_file", "whiteboard", "overlay_opacity",
                "overlay_lock", "overlay_close", "show_text", "overlay_toggle"}
 
-    def __init__(self, cfg):
+    def __init__(self, cfg, orb_rect=None):
         super().__init__()
         self.cfg = cfg
         self.ref = None
         self.board = None
-        self.toasts = ToastManager(cfg)
+        self.toasts = ToastManager(cfg, orb_rect)
         self._url_ready.connect(self._on_url)
 
     # pieces
@@ -803,7 +841,7 @@ class OverlayController(QObject):
                 which = (a.get("which") or "all").lower()
                 for ov in self._targets({"which": which}):
                     ov.close_overlay()
-                if which in ("all", "cards", "text"):
+                if which in ("cards", "text", "notes", "everything"):
                     self.toasts.clear()
                 return f"closed {which}"
             if act == "show_text":

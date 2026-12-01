@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QListW
                                QWidget)
 
 from ..audio import Player, Voice
+from .. import localcmd, system as pcsys
 from ..config import DATA_DIR, load_mappings
 from ..hotkey import HoldHotkey, ShortcutKeys
 from ..link import Link
@@ -99,7 +100,8 @@ class MainWindow(QMainWindow):
         self.overlay = OrbOverlay(cfg, self.link,
                                   lambda: self.isVisible() and self.isActiveWindow() and not self.isMinimized())
 
-        self.canvas = OverlayController(cfg)          # overlay-v1
+        self.canvas = OverlayController(            # overlay-v1
+            cfg, lambda: self.overlay.frameGeometry() if self.overlay.isVisible() else None)
         self.shortcuts = None
 
         # ── wiring ──
@@ -130,6 +132,8 @@ class MainWindow(QMainWindow):
         self.settings.saved.connect(self._on_settings_saved)
         self.settings.theme_changed.connect(self.apply_theme)
         self.settings.check_updates.connect(lambda: self.check_updates(manual=True))
+        self.settings.test_card.connect(
+            lambda pos, mon, secs: self.canvas.toasts.preview(pos, mon, secs, self._persona()["color"]))
 
         self._build_tray()
         self.apply_theme(cfg.get("ui", "theme", "dark"))
@@ -210,14 +214,85 @@ class MainWindow(QMainWindow):
         self.shortcuts.start()
 
     def _overlay(self, a):
+        if a.get("action") == "system":                 # pc-verbs-v1
+            res = self._system(a)
+            self.log(f"PC {a.get('op')}: {res}")
+            return res
         res = self.canvas.handle(a)
         if a.get("action") != "show_text":
             self.log(f"Overlay {a.get('action')}: {res}")
+        return res
+
+    def _system(self, a):
+        """pc-verbs-v1: lock, sleep, volume, mute, screenshot, battery, media keys."""
+        op = (a.get("op") or "").lower()
+        try:
+            if op == "lock":
+                QTimer.singleShot(700, pcsys.lock); return "locking"
+            if op == "sleep":
+                QTimer.singleShot(1500, pcsys.sleep); return "sleeping"
+            if op == "volume":
+                return pcsys.volume_set(a.get("value", 50))
+            if op in ("volume_up", "volume_down"):
+                return pcsys.volume_step(op == "volume_up", int(a.get("value", 10)))
+            if op == "mute":
+                return pcsys.mute()
+            if op == "unmute":
+                return pcsys.unmute()
+            if op in ("play_pause", "next", "previous"):
+                return pcsys.media(op)
+            if op == "battery":
+                msg = pcsys.battery()
+                self.canvas.toasts.show("Battery", msg, self._persona()["color"])
+                return msg
+            if op == "screenshot":
+                return self._screenshot()
+        except Exception as exc:
+            log.exception("system %s failed", op)
+            return f"error: {exc}"
+        return f"error: unknown op '{op}'"
+
+    def _screenshot(self):
+        from PySide6.QtGui import QCursor, QGuiApplication
+        from .canvas import pictures_dir
+        scr = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
+        for w in (self.canvas.ref, self.canvas.board):    # keep our own bars out of the shot
+            if w is not None and w.bar.isVisible():
+                w.bar.hide()
+        pm = scr.grabWindow(0)
+        for w in (self.canvas.ref, self.canvas.board):
+            if w is not None and w.isVisible():
+                w.bar.show()
+        path = pictures_dir() / time.strftime("screenshot-%Y%m%d-%H%M%S.png")
+        if not pm.save(str(path), "PNG"):
+            return "error: couldn't save screenshot"
+        QApplication.clipboard().setPixmap(pm)
+        self.canvas.toasts.show("Screenshot", f"Saved to {path} and copied to the clipboard.",
+                                self._persona()["color"])
+        return str(path)
+
+    def _local_done(self, text):
+        """A spoken PC command was handled here: quiet confirm, no server round-trip."""
+        p = self._persona()
+        if text:
+            self.home.add_message(p["name"], "✓ " + text, p["color"])
+        if self.cfg.get("agent", "reply_mode", "pc") != "off":
+            self.player.done()
+        self._ack = None
+        self._ack_timer.stop()
+        flash = {"speaking": True, "level": 0.85, "color": p["color"], "name": p["name"]}
+        self.overlay.feed_local(flash); self.home.orb.feed(flash)
+        def settle():
+            self.overlay.end_soon(700)
+            self.home.orb.feed({"speaking": False, "level": 0})
+        QTimer.singleShot(260, settle)
 
     def _cards_for(self, ours):
         mode = (self.cfg.get("agent", "card_mode", "pc") or "pc").lower()
         if mode == "off" or (mode == "pc" and not ours):
             return False
+        if self.cfg.flag("agent", "card_when_open"):
+            return True
         return not (self.isVisible() and self.isActiveWindow() and not self.isMinimized())
 
     def _quick_setting(self, sec, key, val):
@@ -241,6 +316,8 @@ class MainWindow(QMainWindow):
             self._apply_voice()
         if "hotkey" in changed:
             self._apply_hotkey()
+        if "shortcuts" in changed:
+            self._apply_shortcuts()
         self.home.sync_from_config()
         self._refresh_tray()
 
@@ -297,6 +374,18 @@ class MainWindow(QMainWindow):
         self.home.orb.feed(f)
 
     def _on_heard(self, text):
+        if self.cfg.flag("agent", "local_cmds"):          # pc-verbs-v1
+            cmd = localcmd.parse(text, self.cfg.name)
+            if cmd:
+                self.home.add_message("You", text, theme.TOK["text"])
+                say = cmd.pop("say", "")
+                res = str(self._overlay(cmd) or "")
+                self.log(f'Handled on this PC: "{text}" -> {res}')
+                if res.startswith("error") or res in ("no overlay open", "no image on clipboard"):
+                    say = {"no overlay open": "No overlay is open",
+                           "no image on clipboard": "No image on the clipboard"}.get(res, "Couldn't do that")
+                self._local_done(say)
+                return
         if self.link.send_text(text):
             self.home.add_message("You", text, theme.TOK["text"])
             self.log(f'Sent: "{text}"')
@@ -429,7 +518,10 @@ class MainWindow(QMainWindow):
         self._tray_menu = m
 
     def _tray_set(self, key, val):
-        self.cfg.set("agent", key, val); self.cfg.save()
+        self.cfg.set("agent", key, val)
+        if key == "card_mode" and val != "off":
+            self.cfg.set("agent", "card_scope", val)
+        self.cfg.save()
         if key in ("ww_enabled", "ww_listen"):
             self._apply_voice()
         self.home.sync_from_config()
