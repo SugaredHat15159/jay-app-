@@ -7,7 +7,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFormLay
                                QHeaderView, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton,
                                QScrollArea, QSlider, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
-from .. import commands
+from .. import commands, autostart
 from ..config import save_mappings
 from .home import LISTEN_OPTS, REPLY_MODES
 from .canvas import CARD_POSITIONS, CARD_SECONDS
@@ -213,6 +213,9 @@ class SettingsPage(QWidget):
         vr = QHBoxLayout(); vr.addWidget(label(f"Version {version}", "Muted")); vr.addStretch(1); vr.addWidget(upd)
         fm.addRow("Theme", self.theme)
         fm.addRow("Keep running in the tray when closed", self.bg)
+        self.autostart = Toggle(autostart.is_enabled())          # autostart-v1 (lives in Windows, not config)
+        self.autostart.setEnabled(autostart.WIN)
+        fm.addRow("Start JAY when Windows starts (in the tray)", self.autostart)
         fm.addRow("", vr)
 
         save = QPushButton("Save changes"); save.clicked.connect(self.save)
@@ -261,6 +264,9 @@ class SettingsPage(QWidget):
 
     def save(self):
         c, changed = self.cfg, set()
+        if autostart.WIN and self.autostart.isChecked() != autostart.is_enabled():   # autostart-v1
+            if not autostart.set_enabled(self.autostart.isChecked()):
+                self.autostart.setChecked(autostart.is_enabled())
 
         def put(sec, key, val, group):
             if str(c.get(sec, key)) != str(val):

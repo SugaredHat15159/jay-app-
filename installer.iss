@@ -24,6 +24,11 @@ UninstallDisplayIcon={app}\JAY PC Agent.exe
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Additional icons:"
+Name: "startup"; Description: "Start JAY when Windows starts (in the tray)"; GroupDescription: "Startup:"
+
+[Registry]
+; autostart-v1: same value the in-app Settings switch reads/writes
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "JAY PC Agent"; ValueData: """{app}\JAY PC Agent.exe"" --tray"; Tasks: startup; Flags: uninsdeletevalue
 
 [Files]
 Source: "dist\JAY PC Agent\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion restartreplace uninsrestartdelete
