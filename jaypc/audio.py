@@ -166,6 +166,7 @@ class Voice(QObject):
         self._capture = None          # None | "auto" | "ptt"
         self._ptt_released = False
         self._purpose = "ask"          # ask | dictate
+        self._follow = False
         self._muted_until = 0.0
         self.floor = NoiseFloor()
         self._state = "off"
@@ -182,13 +183,15 @@ class Voice(QObject):
         elif not self._alive():
             self._set_state("listening" if wake_enabled else "off")
 
-    def listen_now(self):
-        """Talk button: record one request with automatic end-of-speech."""
+    def listen_now(self, follow=False):
+        """Talk button: record one request with automatic end-of-speech.
+        follow=True (followup-v1): a short window after a reply; ends quietly if you say nothing."""
         with self._lock:
             if self._capture:
                 return
             self._capture = "auto"
             self._purpose = "ask"
+            self._follow = follow
         self._ensure_thread()
 
     def ptt_down(self, purpose="ask"):
@@ -197,6 +200,7 @@ class Voice(QObject):
                 return
             self._capture = "ptt"
             self._purpose = purpose
+            self._follow = False
             self._ptt_released = False
         self._ensure_thread()
 
@@ -301,7 +305,7 @@ class Voice(QObject):
 
                     if cap:
                         if ep is None:
-                            ep = Endpointer(self.floor.value)
+                            ep = Endpointer(self.floor.value, start_timeout=5.0 if self._follow else 4.0)
                             frames = []
                             self._set_state("capturing")
                         frames.append(frame.copy())
@@ -322,8 +326,10 @@ class Voice(QObject):
                                 self._set_state("typing" if purpose == "dictate" else "thinking")
                                 threading.Thread(target=self._transcribe, args=(clip, purpose), daemon=True).start()
                             else:
-                                self.status.emit("Didn't catch that")
+                                if not self._follow:
+                                    self.status.emit("Didn't catch that")
                                 self._set_state("listening" if wake_on else "idle")
+                            self._follow = False
                             if model is not None:
                                 try:
                                     model.reset()
@@ -356,6 +362,7 @@ class Voice(QObject):
                             with self._lock:
                                 self._capture = "auto"
                                 self._purpose = "ask"
+                                self._follow = False
                             try:
                                 model.reset()
                             except Exception:

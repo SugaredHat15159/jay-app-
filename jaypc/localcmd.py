@@ -82,6 +82,27 @@ def parse(text, pc_name=""):
         return {"action": "show_text", "title": "Note", "text": body[:1].upper() + body[1:], "pin": True,
                 "say": "Note pinned"}
 
+    # ── handoff to another PC / the room (presence-v1) ──
+    TO = r"(?:to|over to|onto|on) (?:my |the |our )?([\w][\w' -]{0,30}?)(?: pc| computer)?"
+    m = re.match(rf"^(?:send|share|copy|move|give|put) (?:my |the |this )?clipboard {TO}$", t)
+    if m:
+        return {"action": "handoff", "what": "clipboard", "to": m.group(1).strip(), "say": ""}
+    m = re.match(rf"^(?:send|share|move|open|put|throw) (?:this |the |my |current )?(?:tab|page|link|site|website|web page|url) {TO}$", t)
+    if m:
+        return {"action": "handoff", "what": "tab", "to": m.group(1).strip(), "say": ""}
+    m = re.match(rf"^(?:move|send|switch|transfer|take|put|play) (?:the |my |this )?(?:music|spotify|song|track|playback|audio)"
+                 rf"(?: back)? {TO}$", t)
+    if m:
+        return {"action": "handoff", "what": "music", "to": m.group(1).strip(), "say": ""}
+    m = re.match(rf"^(?:send|share|move|throw) (?:this|that|it) {TO}$", t)
+    if m:
+        return {"action": "handoff", "what": "auto", "to": m.group(1).strip(), "say": ""}
+
+    # ── morning brief (presence-v1) ──
+    if re.match(r"^(?:give me |what'?s |show me |read me )?(?:my |the |a |today'?s )?(?:morning |daily )?(?:brief|briefing|rundown)"
+                r"(?: for today)?$", t) or t in ("what's today look like", "what does today look like"):
+        return {"action": "brief", "say": ""}
+
     # ── typing (dictate-v1) ──
     m = re.match(r"^(?:type|dictate|write)(?: out| in| this)?[\s:]+(?!of\b|a note\b)(.+)$", t)
     if m and len(m.group(1).split()) >= 1:

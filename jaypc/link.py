@@ -20,7 +20,8 @@ import paho.mqtt.client as mqtt
 from PySide6.QtCore import QObject, Signal
 
 OVERLAY_ACTIONS = {"overlay_clipboard", "overlay_image", "overlay_file", "whiteboard", "overlay_opacity",
-                   "overlay_lock", "overlay_close", "show_text", "overlay_toggle", "system", "type"}
+                   "overlay_lock", "overlay_close", "show_text", "overlay_toggle", "system", "type",
+                   "say", "clipboard_set", "music_here", "brief"}                 # presence-v1
 
 from . import commands
 
@@ -41,6 +42,8 @@ class Link(QObject):
     persona = Signal(dict)               # skill/persona/state payload
     ack = Signal(dict)                   # jay/ack: quick command done, no speech (quiet-confirm-v1)
     overlay = Signal(dict)               # overlay-v1: image / whiteboard / text card actions
+    came_online = Signal()               # presence-v1: send a heartbeat right away
+    peers_changed = Signal()             # presence-v1: another PC came/went
 
     def __init__(self, cfg, get_local_mappings):
         super().__init__()
@@ -48,6 +51,8 @@ class Link(QObject):
         self.get_local_mappings = get_local_mappings
         self.global_mappings = []
         self._glock = threading.Lock()
+        self.peers = {}                  # presence-v1: name -> last pc/status payload
+        self.states = {}                 # presence-v1: weather / alarm / timer retained state
         self.client = None
         self.is_up = False
         self.last_request = 0.0          # when this PC last sent something to JAY
@@ -65,8 +70,9 @@ class Link(QObject):
             self.connected.emit(False, "no broker password — open Settings")
             return
         self.client.username_pw_set(user, pw)
-        self.client.will_set("pc/status", json.dumps({"client_id": cid, "name": self.name,
-                                                      "status": "offline"}), qos=1)
+        # presence-v1: the broker announces us offline by itself if we vanish (crash, sleep, wifi)
+        self.client.will_set(f"pc/status/{self.name}", json.dumps({"name": self.name, "status": "offline",
+                                                                  "ts": time.time()}), qos=1, retain=True)
         self.client.on_connect = self._on_connect
         self.client.on_disconnect = self._on_disconnect
         self.client.on_message = self._on_message
@@ -84,6 +90,8 @@ class Link(QObject):
             return
         try:
             self._status("offline")
+            self._pub(f"pc/status/{getattr(self, 'name', '?')}",
+                      {"name": getattr(self, "name", "?"), "status": "offline", "ts": time.time()}, retain=True)
             self.client.loop_stop()
             self.client.disconnect()
         except Exception:
@@ -101,12 +109,15 @@ class Link(QObject):
         subs = [("pc/command", 1), (f"pc/command/{self.name}", 1), ("tts/audio", 1),
                 ("tts/request", 1), ("jay/tts/level", 0), ("skill/persona/state", 1),
                 ("skill/globalmap/state", 1), ("stt/text", 1), ("jay/ack", 1),
-                ("skill/spotify/state", 1)]                  # media-keys-v1
+                ("skill/spotify/state", 1),                  # media-keys-v1
+                ("pc/status/+", 1), ("skill/weather/state", 1), ("skill/alarm/state", 1),
+                ("skill/timer/state", 1)]                    # presence-v1
         client.subscribe(subs)
         host = self.cfg.get("broker", "host")
         self.connected.emit(True, f"{host} as '{self.name}'")
         self.activity.emit(f"Connected to {host} as '{self.name}'")
         self._status("online")
+        self.came_online.emit()
 
     def _on_disconnect(self, client, userdata, flags, rc, properties=None):
         self.is_up = False
@@ -140,6 +151,19 @@ class Link(QObject):
                 if isinstance(p, dict):
                     self.spotify_playing = bool(p.get("playing") or p.get("is_playing"))
                     self.spotify_track = p.get("track") or ""
+                return
+            elif t.startswith("pc/status/"):          # presence-v1: other PCs
+                p = json.loads(msg.payload or b"{}")
+                n = t.split("/", 2)[2]
+                if isinstance(p, dict) and n:
+                    with self._glock:
+                        self.peers[n.lower()] = dict(p, name=p.get("name") or n)
+                    self.peers_changed.emit()
+                return
+            elif t in ("skill/weather/state", "skill/alarm/state", "skill/timer/state"):
+                p = json.loads(msg.payload or b"{}")
+                if isinstance(p, dict):
+                    self.states[t.split("/")[1]] = p
                 return
             elif t == "skill/persona/state":
                 p = json.loads(msg.payload or b"{}")
@@ -241,6 +265,36 @@ class Link(QObject):
 
     spotify_playing = False
     spotify_track = ""
+
+    # ── presence-v1 ──────────────────────────────────────────────────────────
+    def presence(self, info):
+        """Retained heartbeat on pc/status/<name> (the dashboard's Devices card reads it)."""
+        n = getattr(self, "name", "?")
+        return self._pub(f"pc/status/{n}", dict(info, name=n, status="online", ts=time.time()), retain=True)
+
+    def online_peers(self, max_age=150):
+        with self._glock:
+            items = list(self.peers.values())
+        me = getattr(self, "name", "").lower()
+        return [p for p in items if p.get("status") == "online" and (p.get("name") or "").lower() != me
+                and time.time() - float(p.get("ts") or 0) < max_age]
+
+    def to_pc(self, name, payload):
+        payload = dict(payload, **{"from": getattr(self, "name", "?")})
+        return self._pub(f"pc/command/{name}", payload)
+
+    def result(self, rid, ok, message):
+        return self._pub("pc/result", {"id": rid, "name": getattr(self, "name", "?"), "ok": bool(ok),
+                                       "message": message})
+
+    def spotify_transfer(self, device, aliases=(), wait_s=0):
+        """Ask JAY's Spotify skill to move playback to a Connect device by name."""
+        self.last_request = time.time()
+        return self._pub("skill/spotify/request", {
+            "intent": "transfer_playback", "skill": "spotify", "text": f"move the music to {device}",
+            "data": {"device": device, "aliases": [a for a in aliases if a], "wait_s": wait_s},
+            "confidence": 1.0, "source": "pc_handoff", "name": getattr(self, "name", "?"),
+            "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
 
     def spotify(self, intent):
         """media-keys-v1: drive JAY's Spotify skill directly (no NLP round-trip)."""

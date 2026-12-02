@@ -1,6 +1,9 @@
 """Main window + tray: wires the MQTT link, voice, player and pages together.
 Author: sugaredhat."""
+import ctypes
 import logging
+import os
+import re
 import threading
 import time
 
@@ -11,7 +14,7 @@ from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QListW
                                QWidget)
 
 from ..audio import Player, Voice
-from .. import commands, dictate, localcmd, system as pcsys
+from .. import commands, dictate, localcmd, presence as pres, system as pcsys
 from ..config import DATA_DIR, load_mappings
 from ..hotkey import HoldHotkey, MediaKeys, ShortcutKeys
 from ..link import Link
@@ -127,7 +130,7 @@ class MainWindow(QMainWindow):
         self.voice.woke.connect(self._on_woke)
         self.voice.level.connect(self.home.meter.set_level)
         self.voice.level.connect(self._on_mic_level)
-        self.voice.wake_sound.connect(self.player.chime)
+        self.voice.wake_sound.connect(lambda: None if self._dnd else self.player.chime())
         self.player.playing.connect(self._on_playing)
         self.player.status.connect(self.log)
 
@@ -150,6 +153,17 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(4000, lambda: self.check_updates(manual=False))
         self._ack_timer = QTimer(self); self._ack_timer.setInterval(40)
         self._ack_timer.timeout.connect(self._ack_tick)
+
+        # presence-v1: heartbeat, quiet mode, follow-ups, brief on unlock
+        self._dnd, self._dnd_why = False, ""
+        self._last_reply = ("", False, 0.0)
+        self.link.came_online.connect(self._heartbeat)
+        self.link.came_online.connect(lambda: QTimer.singleShot(20000, lambda: self._maybe_brief("start")))
+        self._pres_timer = QTimer(self); self._pres_timer.timeout.connect(self._heartbeat)
+        self._pres_timer.start(30 * 1000)
+        self._dnd_timer = QTimer(self); self._dnd_timer.timeout.connect(self._check_dnd)
+        self._dnd_timer.start(3000)
+        self._watch_unlock()
         self._greet_timer = QTimer(self); self._greet_timer.timeout.connect(self.home.sync_from_config)
         self._greet_timer.start(10 * 60 * 1000)
 
@@ -227,6 +241,224 @@ class MainWindow(QMainWindow):
         }, self.log)
         self.shortcuts.start()
 
+    # ── presence-v1 ──────────────────────────────────────────────────────────
+    def _heartbeat(self):
+        if not self.link.is_up:
+            return
+        idle = pres.idle_seconds()
+        info = {"version": self.version, "host": pres.hostname(), "idle_s": round(idle),
+                "active": idle < 120, "dnd": self._dnd, "dnd_why": self._dnd_why}
+        b = pres.battery_info()
+        if b:
+            info["battery"], info["charging"] = b
+        self.link.presence(info)
+
+    def _check_dnd(self):
+        why = ""
+        if self.cfg.flag("agent", "dnd_manual"):
+            why = "manual"
+        elif self.cfg.flag("agent", "dnd_auto"):
+            try:
+                users = pres.mic_users(ignore=pres.own_names())
+                if users:
+                    why = "call:" + users[0].replace(".exe", "")
+                else:
+                    exe, pid, full = pres.foreground()
+                    if full and pid != os.getpid():
+                        why = "fullscreen:" + exe.replace(".exe", "")
+            except Exception as exc:
+                log.debug("dnd check failed: %s", exc)
+        on = bool(why)
+        if on != self._dnd or why != self._dnd_why:
+            was = self._dnd
+            self._dnd, self._dnd_why = on, why
+            if on != was:
+                self.log("Quiet mode " + (f"on ({why.replace(':', ': ')})" if on else "off"))
+                if on:
+                    self.player.stop()
+                self._heartbeat()
+
+    def _resolve_target(self, to):
+        """'desktop' / 'the room' -> ('pc', name) | ('jay', None) | ('self'|'offline'|'unknown', name)."""
+        t = re.sub(r"^(?:my|the|our)\s+", "", (to or "").lower()).strip()
+        if t in {"jay", "nova", "room", "living room", "speaker", "the speaker", "jay speaker", "home", "house",
+                 "kitchen", "speakers"}:
+            return "jay", None
+        if t in (self.cfg.name.lower(), "this pc", "this computer", "here"):
+            return "self", self.cfg.name
+        for p in self.link.online_peers():
+            n, h = (p.get("name") or "").lower(), (p.get("host") or "").lower()
+            if t in (n, h) or (len(t) > 2 and (t in n or n in t)):
+                return "pc", p.get("name")
+        with self.link._glock:
+            known = {k: v for k, v in self.link.peers.items()}
+        for k, v in known.items():
+            if t == k or (len(t) > 2 and (t in k or k in t)):
+                return "offline", v.get("name") or k
+        return "unknown", t
+
+    def _handoff(self, a):
+        kind, peer = self._resolve_target(a.get("to"))
+        what = a.get("what", "auto")
+        if kind == "unknown":
+            return "unknown target"
+        if kind == "self":
+            return "error: that's this PC"
+        if kind == "offline":
+            return f"error: {peer} is offline"
+        if what == "auto":
+            exe, _, _ = pres.foreground()
+            what = "tab" if exe in pres.BROWSERS else "clipboard"
+        if what == "music":
+            if kind == "jay":
+                self.link.spotify_transfer("JAY", aliases=["jay"])
+                return "Moving the music to JAY"
+            self.link.to_pc(peer, {"action": "music_here"})
+            return f"Moving the music to {peer}"
+        if kind == "jay":
+            return "error: JAY can only take the music"
+        if what == "clipboard":
+            cb = QApplication.clipboard()
+            img = cb.image()
+            if img is not None and not img.isNull():
+                self.link.to_pc(peer, {"action": "clipboard_set", "image": pres.image_to_payload(img)})
+                return f"Image sent to {peer}"
+            text = cb.text()
+            if not text:
+                return "error: clipboard is empty"
+            self.link.to_pc(peer, {"action": "clipboard_set", "text": text[:200000]})
+            return f"Clipboard sent to {peer}"
+        if what == "tab":
+            def got(url):
+                if url:
+                    self.link.to_pc(peer, {"action": "open_url", "url": url})
+                    self.log(f"Tab sent to {peer}: {url}")
+                else:
+                    self.canvas.toasts.show("Send tab", "Couldn't read the address from this window.",
+                                            self._persona()["color"])
+            self._grab_url(got)
+            return f"Sending this tab to {peer}"
+        return f"error: can't send {what}"
+
+    def _grab_url(self, cb, _tries=0):
+        """Copy the focused browser's address (Ctrl+L, Ctrl+C, Esc) without losing your clipboard."""
+        if not dictate.WIN:
+            cb(None); return
+        if dictate._keys_held() and _tries < 40:
+            QTimer.singleShot(50, lambda: self._grab_url(cb, _tries + 1)); return
+        clip = QApplication.clipboard()
+        old = dictate._snapshot(clip)
+        clip.setText("")
+        dictate._tap(0x4C, with_ctrl=True)               # L
+        QTimer.singleShot(120, lambda: dictate._tap(0x43, with_ctrl=True))   # C
+
+        def done():
+            url = clip.text().strip()
+            dictate._tap(0x1B)                           # Esc: put the address bar back
+            clip.setMimeData(old)
+            cb(url if pres.looks_like_url(url) else None)
+        QTimer.singleShot(330, done)
+
+    def _clipboard_in(self, a):
+        src = a.get("from") or "another PC"
+        clip = QApplication.clipboard()
+        if a.get("image"):
+            img = pres.payload_to_image(a["image"])
+            if img.isNull():
+                return "error: bad image"
+            clip.setImage(img)
+            msg = f"An image from {src} is on your clipboard. Ctrl+Alt+O puts it on screen."
+        else:
+            text = a.get("text") or ""
+            clip.setText(text)
+            preview = text if len(text) < 140 else text[:137] + "…"
+            msg = f"From {src}: {preview}"
+        self.canvas.toasts.show("Clipboard", msg, self._persona()["color"])
+        return "clipboard set"
+
+    def _music_here(self, a):
+        pres.open_spotify()
+        self.link.spotify_transfer(pres.hostname() or self.cfg.name, aliases=[self.cfg.name, pres.hostname()],
+                                   wait_s=25)
+        self.canvas.toasts.show("Spotify", f"Moving the music here from {a.get('from') or 'JAY'}…", "#1db954")
+        return "opening Spotify"
+
+    def _run_forwarded(self, a):
+        """A sentence the room sent to this PC ('lock the laptop', 'open youtube on my pc')."""
+        text = (a.get("text") or "").strip()
+        rid = a.get("id")
+        stripped = re.sub(r"\s+on (?:my |the |this )?(?:pc|computer|laptop|desktop|machine|"
+                          + re.escape(self.cfg.name.lower()) + r")\s*[.!?]*$", "", text, flags=re.I)
+        cmd = localcmd.parse(text, self.cfg.name) or localcmd.parse(stripped, self.cfg.name)
+        ok, msg = False, "I don't know how to do that on this PC"
+        if cmd:
+            say = cmd.pop("say", "")
+            res = str(self._overlay(cmd) or "")
+            ok = not res.startswith("error") and res not in ("unknown target", "no overlay open", "no image on clipboard")
+            msg = say or res if ok else res.replace("error: ", "")
+        else:
+            flow = commands.find_workflow(stripped, self.link.mappings())
+            if flow:
+                res = commands.execute({"action": "workflow", "steps": flow.get("value", ""),
+                                        "name": flow.get("phrase", "")}, self.link.mappings())
+                ok, msg = True, f"Starting {flow.get('phrase')}"
+            else:
+                m = re.match(r"^(?:please\s+)?(?:open|launch|start|run|go to|pull up|bring up)\s+(.+?)[.!?]*$",
+                             stripped, re.I)
+                if m:
+                    res = commands.execute({"action": "open", "object": m.group(1)}, self.link.mappings())
+                    ok, msg = not res.startswith("error"), res
+        self.log(f'From the room: "{text}" -> {msg}')
+        if rid is not None or a.get("from"):
+            self.link.result(rid, ok, msg)
+        return msg if ok else f"error: {msg}"
+
+    def _fill_send_menu(self):
+        self.send_menu.clear()
+        peers = self.link.online_peers()
+        if not peers:
+            act = self.send_menu.addAction("No other PCs online"); act.setEnabled(False)
+            return
+        for p in peers:
+            n = p.get("name")
+            self.send_menu.addAction(n, lambda n=n: self.log(self._handoff({"what": "clipboard", "to": n})))
+
+    def _show_brief(self):
+        st = self.link.states
+        text = pres.compose_brief(st.get("weather"), st.get("alarm"), st.get("timer"))
+        self.canvas.toasts.show("Today", text, self._persona()["color"], seconds=25)
+        self.cfg.set("agent", "last_brief", time.strftime("%Y-%m-%d")); self.cfg.save()
+        return text
+
+    def _maybe_brief(self, why):
+        if not self.cfg.flag("agent", "brief_on_unlock"):
+            return
+        today = time.strftime("%Y-%m-%d")
+        if self.cfg.get("agent", "last_brief", "") == today or time.localtime().tm_hour < 4:
+            return
+        self.log(f"Brief ({why})")
+        self._show_brief()
+
+    def _watch_unlock(self):
+        if not dictate.WIN:
+            return
+        try:
+            ctypes.windll.wtsapi32.WTSRegisterSessionNotification(int(self.winId()), 0)
+        except Exception as exc:
+            log.debug("unlock watch unavailable: %s", exc)
+
+    def nativeEvent(self, event_type, message):  # noqa: N802
+        try:
+            if dictate.WIN and bytes(event_type) == b"windows_generic_MSG":
+                from ctypes import wintypes
+                msg = wintypes.MSG.from_address(int(message))
+                if msg.message == 0x02B1 and msg.wParam == 0x8:        # WM_WTSSESSION_CHANGE / UNLOCK
+                    QTimer.singleShot(1500, lambda: self._maybe_brief("unlock"))
+                    QTimer.singleShot(500, self._heartbeat)
+        except Exception:
+            pass
+        return super().nativeEvent(event_type, message)
+
     # ── media keys (media-keys-v1) ───────────────────────────────────────────
     def _apply_media(self):
         if self.media:
@@ -264,7 +496,18 @@ class MainWindow(QMainWindow):
             self.canvas.toasts.show("Spotify", text, "#1db954", seconds=3)
 
     def _overlay(self, a):
-        if a.get("action") == "type":                   # dictate-v1 ("hey Jay, type ...")
+        act = a.get("action")
+        if act == "handoff":                            # presence-v1
+            return self._handoff(a)
+        if act == "clipboard_set":
+            return self._clipboard_in(a)
+        if act == "music_here":
+            return self._music_here(a)
+        if act == "brief":
+            return self._show_brief()
+        if act == "say":
+            return self._run_forwarded(a)
+        if act == "type":                               # dictate-v1 ("hey Jay, type ...")
             body, enter = dictate.clean(a.get("text", ""), self.cfg.flag("agent", "dict_no_period"))
             dictate.type_text(body, enter)
             return f"typed {len(body.split())} words"
@@ -335,12 +578,12 @@ class MainWindow(QMainWindow):
         self.home.orb.feed({"speaking": False, "level": 0})
         dictate.type_text(body, enter)
 
-    def _local_done(self, text):
+    def _local_done(self, text, ok=True):
         """A spoken PC command was handled here: quiet confirm, no server round-trip."""
         p = self._persona()
         if text:
-            self.home.add_message(p["name"], "✓ " + text, p["color"])
-        if self.cfg.get("agent", "reply_mode", "pc") != "off":
+            self.home.add_message(p["name"], ("✓ " if ok else "") + text, p["color"])
+        if self.cfg.get("agent", "reply_mode", "pc") != "off" and not self._dnd:
             self.player.done()
         self._ack = None
         self._ack_timer.stop()
@@ -446,11 +689,18 @@ class MainWindow(QMainWindow):
                 self.home.add_message("You", text, theme.TOK["text"])
                 say = cmd.pop("say", "")
                 res = str(self._overlay(cmd) or "")
+                if res == "unknown target":                 # not one of our PCs: let JAY handle it
+                    if self.link.send_text(text):
+                        self.log(f'Sent: "{text}"')
+                    return
+                if cmd.get("action") == "handoff":
+                    say = res[7:].capitalize() if res.startswith("error: ") else res
                 self.log(f'Handled on this PC: "{text}" -> {res}')
-                if res.startswith("error") or res in ("no overlay open", "no image on clipboard"):
+                if cmd.get("action") != "handoff" and (res.startswith("error") or res in ("no overlay open", "no image on clipboard")):
                     say = {"no overlay open": "No overlay is open",
                            "no image on clipboard": "No image on the clipboard"}.get(res, "Couldn't do that")
-                self._local_done(say)
+                ok = not (res.startswith("error") or res in ("no overlay open", "no image on clipboard"))
+                self._local_done(say, ok)
                 return
             flow = commands.find_workflow(text, self.link.mappings())      # workflow-v1
             if flow:
@@ -469,17 +719,34 @@ class MainWindow(QMainWindow):
     def _on_reply_text(self, text):
         p = self._persona()
         ours = self._ours()
+        self._last_reply = (text, ours, time.time())
         self.home.add_message(p["name"], text, p["color"], dim=not ours)
-        if self._cards_for(ours):                       # overlay-v1: quiet reply card
+        if self._cards_for(ours) or (self._dnd and ours):   # overlay-v1 (+ quiet mode)
             self.canvas.toasts.show(p["name"], text, p["color"])
 
     def _on_tts_audio(self, wav):
         mode = self.cfg.get("agent", "reply_mode", "pc")
+        if self._dnd:
+            return                          # presence-v1: quiet mode, the card shows it instead
         if mode == "all" or (mode == "pc" and self._ours()):
             self.player.play(wav)
 
     def _on_playing(self, on):
         self.voice.set_muted(on)            # don't let our own speakers trigger the wake word
+        if not on:
+            self._maybe_followup()
+
+    # ── follow-up listening (followup-v1) ────────────────────────────────────
+    def _maybe_followup(self):
+        mode = (self.cfg.get("agent", "followup", "questions") or "off").lower()
+        text, ours, at = self._last_reply
+        if mode == "off" or not ours or self._dnd or time.time() - at > 45:
+            return
+        if mode == "questions" and not text.rstrip().endswith("?"):
+            return
+        self._last_reply = (text, False, at)          # one follow-up window per reply
+        QTimer.singleShot(650, lambda: self.voice.listen_now(follow=True) if self._vstate != "capturing" else None)
+        self.log("Listening for a follow-up…")
 
     def _on_orb(self, p):
         speaking = bool(p.get("speaking"))
@@ -583,6 +850,13 @@ class MainWindow(QMainWindow):
             a = QAction(text, cm, checkable=True)
             a.triggered.connect(lambda _=False, v=v: self._tray_set("card_mode", v))
             self.card_group.addAction(a); cm.addAction(a); self.a_card[v] = a
+        self.a_dnd = QAction("Quiet mode", m, checkable=True)            # presence-v1
+        self.a_dnd.setChecked(self.cfg.flag("agent", "dnd_manual"))
+        self.a_dnd.toggled.connect(lambda on: (self._tray_set("dnd_manual", "true" if on else "false"), self._check_dnd()))
+        m.addAction(self.a_dnd)
+        self.send_menu = m.addMenu("Send clipboard to")
+        self.send_menu.aboutToShow.connect(self._fill_send_menu)
+        m.addAction("Today's brief", self._show_brief)
         m.addSeparator()
         m.addAction("Settings", lambda: (self.show_window(), self.show_page("Settings")))
         m.addAction("Quit JAY", self.quit_app)
@@ -646,6 +920,7 @@ class MainWindow(QMainWindow):
                 self.dict_hotkey.stop()
             if self.media:
                 self.media.stop()
+            self._pres_timer.stop(); self._dnd_timer.stop()
             if self.shortcuts:
                 self.shortcuts.stop()
             self.canvas.shutdown()

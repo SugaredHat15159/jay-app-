@@ -43,6 +43,11 @@ DEFAULTS = {
         "dict_key": "ctrl+alt+d",
         "dict_no_period": "false",    # leave off the final full stop
         "media_keys": "smart",        # media-keys-v1: pc | smart | jay
+        "dnd_auto": "true",           # presence-v1: go quiet during calls / fullscreen
+        "dnd_manual": "false",        # quiet mode switched on by hand (tray)
+        "followup": "questions",      # followup-v1: questions | always | off
+        "brief_on_unlock": "true",    # first unlock of the day shows a short brief
+        "last_brief": "",
         "overlay_keys": "true",
         "key_overlay": "ctrl+alt+o",  # clipboard image overlay on/off
         "key_board": "ctrl+alt+w",    # whiteboard on/off

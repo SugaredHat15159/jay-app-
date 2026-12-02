@@ -172,6 +172,19 @@ class SettingsPage(QWidget):
                              "break, and end with “send it” to press Enter. You can also say “hey Jay, type …”.",
                              "Faint", wrap=True))
 
+        fm = form_card("Quiet mode, follow-ups and brief")
+        self.dnd_auto = Toggle(cfg.flag("agent", "dnd_auto"))
+        self.follow = QComboBox()
+        for t, v in (("After a question", "questions"), ("After every reply", "always"), ("Off", "off")):
+            self.follow.addItem(t, v)
+        self.follow.setCurrentIndex(max(0, self.follow.findData(a.get("followup", "questions"))))
+        self.brief = Toggle(cfg.flag("agent", "brief_on_unlock"))
+        fm.addRow("Go quiet during calls and fullscreen apps", self.dnd_auto)
+        fm.addRow("", label("Replies show as cards instead of being spoken. You can also turn on Quiet mode "
+                             "from the tray.", "Faint", wrap=True))
+        fm.addRow("Keep listening for a follow-up", self.follow)
+        fm.addRow("Show a brief when I first unlock each day", self.brief)
+
         fm = form_card("Keyboard media keys")
         self.mkeys = QComboBox()
         for t, v in (("Control this PC like normal", "pc"),
@@ -284,6 +297,9 @@ class SettingsPage(QWidget):
         put("agent", "dict_key", self.dict_key.text().strip() or "ctrl+alt+d", "hotkey")
         put("agent", "dict_no_period", self.dict_np.isChecked(), "dictation")
         put("agent", "media_keys", self.mkeys.currentData(), "media")
+        put("agent", "dnd_auto", self.dnd_auto.isChecked(), "quiet")
+        put("agent", "followup", self.follow.currentData(), "quiet")
+        put("agent", "brief_on_unlock", self.brief.isChecked(), "quiet")
         put("agent", "screen_enabled", self.screen.isChecked(), "privacy")
         put("agent", "control_enabled", self.control.isChecked(), "privacy")
         put("agent", "background", self.bg.isChecked(), "app")
