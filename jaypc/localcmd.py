@@ -82,6 +82,13 @@ def parse(text, pc_name=""):
         return {"action": "show_text", "title": "Note", "text": body[:1].upper() + body[1:], "pin": True,
                 "say": "Note pinned"}
 
+    # ── typing (dictate-v1) ──
+    m = re.match(r"^(?:type|dictate|write)(?: out| in| this)?[\s:]+(?!of\b|a note\b)(.+)$", t)
+    if m and len(m.group(1).split()) >= 1:
+        raw = re.sub(r"^\s*(?:(?:hey|ok|okay)\s+)?(?:jay|nova|jarvis)?[\s,]*", "", text or "", flags=re.I).strip()
+        raw = re.sub(r"^(?:please\s+)?(?:type|dictate|write)(?:\s+(?:out|in|this))?[\s:,]+", "", raw, flags=re.I)
+        return {"action": "type", "text": raw or m.group(1), "say": ""}
+
     # ── closing ──
     if re.match(r"^(?:close|hide|remove|clear|dismiss|get rid of|take down) (?:all )?(?:the |my |all )?"
                 r"(?:notes?|cards?)(?: off (?:my |the )?screen)?$", t):

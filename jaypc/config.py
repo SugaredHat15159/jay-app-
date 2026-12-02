@@ -39,6 +39,9 @@ DEFAULTS = {
         "card_seconds": "auto",       # auto | 5 | 10 | 20 | 30 | 60
         "card_when_open": "false",    # also show cards while the JAY window is in front
         "local_cmds": "true",         # pc-verbs-v1: handle overlay/lock/volume/etc. on this PC
+        "dict_enabled": "true",       # dictate-v1: hold a key, speak, it types
+        "dict_key": "ctrl+alt+d",
+        "dict_no_period": "false",    # leave off the final full stop
         "overlay_keys": "true",
         "key_overlay": "ctrl+alt+o",  # clipboard image overlay on/off
         "key_board": "ctrl+alt+w",    # whiteboard on/off

@@ -160,6 +160,18 @@ class SettingsPage(QWidget):
                              "“what's my battery”. Everything else still goes to JAY.", "Faint", wrap=True))
         fm.addRow("Overlay shortcuts (Ctrl+Alt+O / W / L)", self.okeys)
 
+        # dictation
+        fm = form_card("Dictation")
+        self.dict_on = Toggle(cfg.flag("agent", "dict_enabled"))
+        self.dict_key = QLineEdit(a.get("dict_key", "ctrl+alt+d"))
+        self.dict_np = Toggle(cfg.flag("agent", "dict_no_period"))
+        fm.addRow("Hold a key to type by voice", self.dict_on)
+        fm.addRow("Hold-to-type keys", self.dict_key)
+        fm.addRow("Leave off the final full stop", self.dict_np)
+        fm.addRow("", label("Click into any text box, hold the keys, talk, let go. Say “new line” for a line "
+                             "break, and end with “send it” to press Enter. You can also say “hey Jay, type …”.",
+                             "Faint", wrap=True))
+
         # privacy
         fm = form_card("Screen and control")
         self.screen = Toggle(cfg.flag("agent", "screen_enabled"))
@@ -256,6 +268,9 @@ class SettingsPage(QWidget):
         put("agent", "card_when_open", self.card_open.isChecked(), "cards")
         put("agent", "local_cmds", self.local.isChecked(), "local")
         put("agent", "overlay_keys", self.okeys.isChecked(), "shortcuts")
+        put("agent", "dict_enabled", self.dict_on.isChecked(), "hotkey")
+        put("agent", "dict_key", self.dict_key.text().strip() or "ctrl+alt+d", "hotkey")
+        put("agent", "dict_no_period", self.dict_np.isChecked(), "dictation")
         put("agent", "screen_enabled", self.screen.isChecked(), "privacy")
         put("agent", "control_enabled", self.control.isChecked(), "privacy")
         put("agent", "background", self.bg.isChecked(), "app")

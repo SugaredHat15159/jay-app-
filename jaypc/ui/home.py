@@ -193,6 +193,8 @@ class HomePage(QWidget):
             st, hint = "Listening…", "Stop talking and it sends automatically"
         elif s == "thinking":
             st, hint = "Thinking…", ""
+        elif s == "typing":
+            st, hint = "Typing what you said…", ""
         elif s == "listening":
             st, hint = f"Say {words}", f"or press the mic, or hold {hk}"
         elif s == "error":

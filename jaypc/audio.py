@@ -147,6 +147,7 @@ class Voice(QObject):
     state = Signal(str)       # off | listening | capturing | thinking | idle | error
     status = Signal(str)      # human-readable log line
     heard = Signal(str)       # transcribed request text
+    dictated = Signal(str)    # dictate-v1: transcribed text to type, not a request
     woke = Signal(str)        # persona id of the wake word that fired
     level = Signal(float)     # mic level 0..1 (~12 Hz)
     wake_sound = Signal()     # ask the player for the listening chime
@@ -164,6 +165,7 @@ class Voice(QObject):
         self._lock = threading.Lock()
         self._capture = None          # None | "auto" | "ptt"
         self._ptt_released = False
+        self._purpose = "ask"          # ask | dictate
         self._muted_until = 0.0
         self.floor = NoiseFloor()
         self._state = "off"
@@ -186,15 +188,23 @@ class Voice(QObject):
             if self._capture:
                 return
             self._capture = "auto"
+            self._purpose = "ask"
         self._ensure_thread()
 
-    def ptt_down(self):
+    def ptt_down(self, purpose="ask"):
         with self._lock:
             if self._capture:
                 return
             self._capture = "ptt"
+            self._purpose = purpose
             self._ptt_released = False
         self._ensure_thread()
+
+    def dictate_down(self):
+        self.ptt_down("dictate")
+
+    def dictate_up(self):
+        self.ptt_up()
 
     def ptt_up(self):
         with self._lock:
@@ -307,9 +317,10 @@ class Voice(QObject):
                             frames, ep = [], None
                             with self._lock:
                                 self._capture = None
+                                purpose, self._purpose = self._purpose, "ask"
                             if clip:
-                                self._set_state("thinking")
-                                threading.Thread(target=self._transcribe, args=(clip,), daemon=True).start()
+                                self._set_state("typing" if purpose == "dictate" else "thinking")
+                                threading.Thread(target=self._transcribe, args=(clip, purpose), daemon=True).start()
                             else:
                                 self.status.emit("Didn't catch that")
                                 self._set_state("listening" if wake_on else "idle")
@@ -344,6 +355,7 @@ class Voice(QObject):
                                 self.wake_sound.emit()
                             with self._lock:
                                 self._capture = "auto"
+                                self._purpose = "ask"
                             try:
                                 model.reset()
                             except Exception:
@@ -361,7 +373,7 @@ class Voice(QObject):
         elif not self.wake_enabled:
             self._set_state("off")
 
-    def _transcribe(self, frames):
+    def _transcribe(self, frames, purpose="ask"):
         wav = frames_to_wav(frames)
         if not wav or len(wav) < 8000:
             self.status.emit("Too short, try again")
@@ -376,7 +388,7 @@ class Voice(QObject):
             self._set_state("error" if not self.wake_enabled else "listening")
             return
         if text:
-            self.heard.emit(text)
+            (self.dictated if purpose == "dictate" else self.heard).emit(text)
         else:
             self.status.emit("Didn't catch that")
         self._set_state("listening" if self.wake_enabled else "idle")

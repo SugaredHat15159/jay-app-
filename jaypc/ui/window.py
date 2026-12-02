@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QListW
                                QWidget)
 
 from ..audio import Player, Voice
-from .. import localcmd, system as pcsys
+from .. import dictate, localcmd, system as pcsys
 from ..config import DATA_DIR, load_mappings
 from ..hotkey import HoldHotkey, ShortcutKeys
 from ..link import Link
@@ -119,6 +119,7 @@ class MainWindow(QMainWindow):
         self.voice.status.connect(self.log)
         self.voice.state.connect(self._on_voice_state)
         self.voice.heard.connect(self._on_heard)
+        self.voice.dictated.connect(self._on_dictated)
         self.voice.woke.connect(self._on_woke)
         self.voice.level.connect(self.home.meter.set_level)
         self.voice.level.connect(self._on_mic_level)
@@ -193,10 +194,18 @@ class MainWindow(QMainWindow):
     def _apply_hotkey(self):
         if self.hotkey:
             self.hotkey.stop(); self.hotkey = None
+        if getattr(self, "dict_hotkey", None):
+            self.dict_hotkey.stop()
+        self.dict_hotkey = None
         if self.cfg.flag("agent", "ptt_enabled"):
             self.hotkey = HoldHotkey(self.cfg.get("agent", "hotkey", "ctrl+alt+j"),
                                      self.voice.ptt_down, self.voice.ptt_up, self.log)
             self.hotkey.start()
+        if self.cfg.flag("agent", "dict_enabled"):        # dictate-v1
+            spec = self.cfg.get("agent", "dict_key", "ctrl+alt+d")
+            self.dict_hotkey = HoldHotkey(spec, self.voice.dictate_down, self.voice.dictate_up,
+                                          lambda s: self.log(s.replace("Push-to-talk", "Dictation")))
+            self.dict_hotkey.start()
         self.home.refresh_status()
 
     def _apply_shortcuts(self):
@@ -214,6 +223,10 @@ class MainWindow(QMainWindow):
         self.shortcuts.start()
 
     def _overlay(self, a):
+        if a.get("action") == "type":                   # dictate-v1 ("hey Jay, type ...")
+            body, enter = dictate.clean(a.get("text", ""), self.cfg.flag("agent", "dict_no_period"))
+            dictate.type_text(body, enter)
+            return f"typed {len(body.split())} words"
         if a.get("action") == "system":                 # pc-verbs-v1
             res = self._system(a)
             self.log(f"PC {a.get('op')}: {res}")
@@ -270,6 +283,16 @@ class MainWindow(QMainWindow):
         self.canvas.toasts.show("Screenshot", f"Saved to {path} and copied to the clipboard.",
                                 self._persona()["color"])
         return str(path)
+
+    def _on_dictated(self, text):
+        """dictate-v1: type what was said into the focused window."""
+        body, enter = dictate.clean(text, self.cfg.flag("agent", "dict_no_period"))
+        self.log(f"Dictated {len(body.split())} words" + (" + Enter" if enter else ""))
+        self._ack = None
+        self._ack_timer.stop()
+        self.overlay.end_soon(300)
+        self.home.orb.feed({"speaking": False, "level": 0})
+        dictate.type_text(body, enter)
 
     def _local_done(self, text):
         """A spoken PC command was handled here: quiet confirm, no server round-trip."""
@@ -568,6 +591,8 @@ class MainWindow(QMainWindow):
         try:
             if self.hotkey:
                 self.hotkey.stop()
+            if getattr(self, "dict_hotkey", None):
+                self.dict_hotkey.stop()
             if self.shortcuts:
                 self.shortcuts.stop()
             self.canvas.shutdown()
