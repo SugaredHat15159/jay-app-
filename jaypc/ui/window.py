@@ -11,9 +11,9 @@ from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QListW
                                QWidget)
 
 from ..audio import Player, Voice
-from .. import dictate, localcmd, system as pcsys
+from .. import commands, dictate, localcmd, system as pcsys
 from ..config import DATA_DIR, load_mappings
-from ..hotkey import HoldHotkey, ShortcutKeys
+from ..hotkey import HoldHotkey, MediaKeys, ShortcutKeys
 from ..link import Link
 from . import theme
 from .home import HomePage
@@ -44,6 +44,7 @@ def mic_icon(color="#1c130a", size=28):
 class MainWindow(QMainWindow):
     _log_sig = Signal(str)
     _overlay_sig = Signal(dict)     # overlay-v1: shortcut thread -> Qt thread
+    _media_sig = Signal(str)        # media-keys-v1: hook thread -> Qt thread
 
     def __init__(self, cfg, version):
         super().__init__()
@@ -107,6 +108,9 @@ class MainWindow(QMainWindow):
         # ── wiring ──
         self._log_sig.connect(self.activity.add)
         self._overlay_sig.connect(self._overlay)
+        self._media_sig.connect(self._on_media_routed)
+        self.media = None
+        self._jay_paused_at = 0.0
         self.link.overlay.connect(self._overlay)
         self.link.connected.connect(self._on_connected)
         self.link.activity.connect(self.log)
@@ -142,6 +146,7 @@ class MainWindow(QMainWindow):
         self._apply_voice()
         self._apply_hotkey()
         self._apply_shortcuts()
+        self._apply_media()
         QTimer.singleShot(4000, lambda: self.check_updates(manual=False))
         self._ack_timer = QTimer(self); self._ack_timer.setInterval(40)
         self._ack_timer.timeout.connect(self._ack_tick)
@@ -221,6 +226,42 @@ class MainWindow(QMainWindow):
             c.get("agent", "key_lock", "ctrl+alt+l"): lambda: emit({"action": "overlay_lock"}),
         }, self.log)
         self.shortcuts.start()
+
+    # ── media keys (media-keys-v1) ───────────────────────────────────────────
+    def _apply_media(self):
+        if self.media:
+            self.media.stop(); self.media = None
+        if (self.cfg.get("agent", "media_keys", "smart") or "pc") != "pc":
+            self.media = MediaKeys(self._media_decide, self.log)
+            self.media.start()
+
+    def _media_decide(self, key):
+        """Runs on the keyboard hook thread: decide fast, publish, hand the UI bit to Qt."""
+        mode = self.cfg.get("agent", "media_keys", "smart") or "pc"
+        if mode == "pc" or not self.link.is_up:
+            return False
+        playing = self.link.spotify_playing
+        recent_pause = time.time() - self._jay_paused_at < 1800
+        if mode == "smart" and not playing and not (key == "play_pause" and recent_pause):
+            return False                                   # JAY isn't playing: normal PC key
+        if key in ("play_pause", "stop"):
+            intent = "pause_music" if (playing or key == "stop") else "resume_music"
+        else:
+            intent = "next_track" if key == "next" else "previous_track"
+        if intent == "pause_music":
+            self._jay_paused_at = time.time()
+        elif intent == "resume_music":
+            self._jay_paused_at = 0.0
+        self.link.spotify(intent)
+        self._media_sig.emit(intent)
+        return True
+
+    def _on_media_routed(self, intent):
+        text = {"pause_music": "Paused JAY's music", "resume_music": "Playing on JAY",
+                "next_track": "Next track on JAY", "previous_track": "Previous track on JAY"}.get(intent, intent)
+        self.log(f"Media key -> {text}")
+        if (self.cfg.get("agent", "card_mode", "pc") or "pc") != "off":
+            self.canvas.toasts.show("Spotify", text, "#1db954", seconds=3)
 
     def _overlay(self, a):
         if a.get("action") == "type":                   # dictate-v1 ("hey Jay, type ...")
@@ -341,6 +382,8 @@ class MainWindow(QMainWindow):
             self._apply_hotkey()
         if "shortcuts" in changed:
             self._apply_shortcuts()
+        if "media" in changed:
+            self._apply_media()
         self.home.sync_from_config()
         self._refresh_tray()
 
@@ -408,6 +451,14 @@ class MainWindow(QMainWindow):
                     say = {"no overlay open": "No overlay is open",
                            "no image on clipboard": "No image on the clipboard"}.get(res, "Couldn't do that")
                 self._local_done(say)
+                return
+            flow = commands.find_workflow(text, self.link.mappings())      # workflow-v1
+            if flow:
+                self.home.add_message("You", text, theme.TOK["text"])
+                res = commands.execute({"action": "workflow", "steps": flow.get("value", ""),
+                                        "name": flow.get("phrase", "")}, self.link.mappings())
+                self.log(f'Workflow "{flow.get("phrase")}": {res}')
+                self._local_done(f"Starting {flow.get('phrase')}")
                 return
         if self.link.send_text(text):
             self.home.add_message("You", text, theme.TOK["text"])
@@ -593,6 +644,8 @@ class MainWindow(QMainWindow):
                 self.hotkey.stop()
             if getattr(self, "dict_hotkey", None):
                 self.dict_hotkey.stop()
+            if self.media:
+                self.media.stop()
             if self.shortcuts:
                 self.shortcuts.stop()
             self.canvas.shutdown()

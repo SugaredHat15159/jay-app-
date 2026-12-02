@@ -42,6 +42,7 @@ DEFAULTS = {
         "dict_enabled": "true",       # dictate-v1: hold a key, speak, it types
         "dict_key": "ctrl+alt+d",
         "dict_no_period": "false",    # leave off the final full stop
+        "media_keys": "smart",        # media-keys-v1: pc | smart | jay
         "overlay_keys": "true",
         "key_overlay": "ctrl+alt+o",  # clipboard image overlay on/off
         "key_board": "ctrl+alt+w",    # whiteboard on/off

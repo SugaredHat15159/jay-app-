@@ -2,6 +2,7 @@
 
 Only watches the keyboard; the microphone belongs to audio.Voice.
 """
+import sys
 import logging
 
 log = logging.getLogger("jaypc.hotkey")
@@ -122,6 +123,65 @@ class ShortcutKeys:
             self._l.start()
         except Exception as exc:
             self.on_status(f"Overlay shortcuts unavailable: {exc}")
+
+    def stop(self):
+        try:
+            if self._l:
+                self._l.stop()
+        except Exception:
+            pass
+        self._l = None
+
+
+# ── keyboard media keys -> JAY's Spotify (media-keys-v1) ────────────────────
+MEDIA_VK = {0xB3: "play_pause", 0xB0: "next", 0xB1: "previous", 0xB2: "stop"}
+LLKHF_INJECTED = 0x10
+
+
+class MediaKeys:
+    """Watches the keyboard's media keys. decide(name) -> True means 'JAY takes this
+    one': on Windows the key is then swallowed so it doesn't also play/pause on the PC.
+    Keys the app sends itself (injected) are always left alone."""
+
+    def __init__(self, decide, on_status=None):
+        self.decide = decide
+        self.on_status = on_status or (lambda s: None)
+        self._l = None
+        self._eaten = set()
+
+    def start(self):
+        if sys.platform != "win32":
+            self.on_status("Media key routing is Windows-only")
+            return
+        try:
+            from pynput import keyboard
+        except Exception as exc:
+            self.on_status(f"Media keys unavailable: {exc}")
+            return
+        self._l = keyboard.Listener(win32_event_filter=self._filter)
+        self._l.daemon = True
+        self._l.start()
+
+    def _filter(self, msg, data):
+        name = MEDIA_VK.get(getattr(data, "vkCode", 0))
+        if not name or (getattr(data, "flags", 0) & LLKHF_INJECTED):
+            return True
+        down = msg in (0x100, 0x104)                 # WM_KEYDOWN / WM_SYSKEYDOWN
+        vk = data.vkCode
+        if down:
+            take = False
+            try:
+                take = bool(self.decide(name))
+            except Exception:
+                take = False
+            if take:
+                self._eaten.add(vk)
+                self._l.suppress_event()
+            return True
+        if vk in self._eaten:                         # swallow the matching key-up too
+            self._eaten.discard(vk)
+            self._l.suppress_event()
+        return True
 
     def stop(self):
         try:

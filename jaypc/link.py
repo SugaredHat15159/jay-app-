@@ -100,7 +100,8 @@ class Link(QObject):
         self.is_up = True
         subs = [("pc/command", 1), (f"pc/command/{self.name}", 1), ("tts/audio", 1),
                 ("tts/request", 1), ("jay/tts/level", 0), ("skill/persona/state", 1),
-                ("skill/globalmap/state", 1), ("stt/text", 1), ("jay/ack", 1)]
+                ("skill/globalmap/state", 1), ("stt/text", 1), ("jay/ack", 1),
+                ("skill/spotify/state", 1)]                  # media-keys-v1
         client.subscribe(subs)
         host = self.cfg.get("broker", "host")
         self.connected.emit(True, f"{host} as '{self.name}'")
@@ -134,6 +135,12 @@ class Link(QObject):
                 p = json.loads(msg.payload)
                 if isinstance(p, dict) and not (p.get("source") == "pc" and p.get("name") == self.name):
                     self.last_request = 0.0
+            elif t == "skill/spotify/state":          # media-keys-v1
+                p = json.loads(msg.payload or b"{}")
+                if isinstance(p, dict):
+                    self.spotify_playing = bool(p.get("playing") or p.get("is_playing"))
+                    self.spotify_track = p.get("track") or ""
+                return
             elif t == "skill/persona/state":
                 p = json.loads(msg.payload or b"{}")
                 if isinstance(p, dict):
@@ -231,6 +238,18 @@ class Link(QObject):
     def _status(self, status):
         self._pub("pc/status", {"client_id": f"jay-pc-agent-{getattr(self, 'name', '?')}",
                                 "name": getattr(self, "name", "?"), "status": status})
+
+    spotify_playing = False
+    spotify_track = ""
+
+    def spotify(self, intent):
+        """media-keys-v1: drive JAY's Spotify skill directly (no NLP round-trip)."""
+        self.last_request = time.time()
+        return self._pub("skill/spotify/request", {
+            "intent": intent, "skill": "spotify", "text": intent.replace("_", " "),
+            "data": {"entity_type": "control", "entity_value": intent},
+            "confidence": 1.0, "source": "pc_media", "name": getattr(self, "name", "?"),
+            "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
 
     def send_text(self, text):
         """Send a spoken/typed request into JAY's normal pipeline."""

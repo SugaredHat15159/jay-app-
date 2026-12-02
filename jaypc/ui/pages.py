@@ -172,6 +172,18 @@ class SettingsPage(QWidget):
                              "break, and end with “send it” to press Enter. You can also say “hey Jay, type …”.",
                              "Faint", wrap=True))
 
+        fm = form_card("Keyboard media keys")
+        self.mkeys = QComboBox()
+        for t, v in (("Control this PC like normal", "pc"),
+                     ("Control JAY's Spotify while it's playing", "smart"),
+                     ("Always control JAY's Spotify", "jay")):
+            self.mkeys.addItem(t, v)
+        self.mkeys.setCurrentIndex(max(0, self.mkeys.findData(a.get("media_keys", "smart"))))
+        fm.addRow("Play/pause, next and previous", self.mkeys)
+        fm.addRow("", label("“While it's playing”: if JAY has music going, your keyboard's media keys control it "
+                             "instead of this PC. After you pause JAY that way, play resumes it for 30 minutes.",
+                             "Faint", wrap=True))
+
         # privacy
         fm = form_card("Screen and control")
         self.screen = Toggle(cfg.flag("agent", "screen_enabled"))
@@ -271,6 +283,7 @@ class SettingsPage(QWidget):
         put("agent", "dict_enabled", self.dict_on.isChecked(), "hotkey")
         put("agent", "dict_key", self.dict_key.text().strip() or "ctrl+alt+d", "hotkey")
         put("agent", "dict_no_period", self.dict_np.isChecked(), "dictation")
+        put("agent", "media_keys", self.mkeys.currentData(), "media")
         put("agent", "screen_enabled", self.screen.isChecked(), "privacy")
         put("agent", "control_enabled", self.control.isChecked(), "privacy")
         put("agent", "background", self.bg.isChecked(), "app")
@@ -309,6 +322,9 @@ class CommandsPage(QWidget):
         save = QPushButton("Save"); save.clicked.connect(self._save)
         br.addWidget(add); br.addWidget(rem); br.addStretch(1); br.addWidget(save)
         ll.addLayout(br)
+        ll.addWidget(label("Workflow: several steps separated by ; — other phrases, websites, apps, "
+                           "“wait 2”, or “close discord”. e.g. dev setup → github; app:code; localhost:3000. "
+                           "Say “start my dev setup” to this PC.", "Faint", wrap=True))
         lay.addWidget(lf)
 
         gf, gl = card("Shared phrases (from the JAY website)")
@@ -334,6 +350,7 @@ class CommandsPage(QWidget):
 
     def _kind_combo(self, kind):
         c = QComboBox(); c.addItem("Website", "url"); c.addItem("App", "app"); c.addItem("Script", "script")
+        c.addItem("Workflow", "workflow")
         c.setCurrentIndex(max(0, c.findData(kind)))
         return c
 
@@ -371,7 +388,7 @@ class CommandsPage(QWidget):
             self._add_row(m)
         g = self.link.global_mappings if self.link else []
         self.gtable.setRowCount(0)
-        kinds = {"url": "Website", "app": "App", "script": "Script"}
+        kinds = {"url": "Website", "app": "App", "script": "Script", "workflow": "Workflow"}
         if not g:
             self.gtable.insertRow(0)
             self.gtable.setItem(0, 0, QTableWidgetItem("None yet. Add shared phrases on the JAY website."))
@@ -392,14 +409,18 @@ class CommandsPage(QWidget):
         p = self._resolved()
         if not p:
             self.try_out.setText(""); return
+        if p["action"] == "workflow":
+            steps = commands.split_steps(p.get("steps", ""))
+            self.try_out.setText(f"Would run {len(steps)} steps: " + " → ".join(steps))
+            return
         what = p.get("url") or p.get("app") or p.get("script")
-        kind = {"open_url": "website", "open_app": "app", "run_script": "script"}[p["action"]]
+        kind = {"open_url": "website", "open_app": "app", "run_script": "script"}.get(p["action"], "it")
         self.try_out.setText(f"Would open {kind}: {what}")
 
     def _try(self):
         p = self._resolved()
         if p:
-            self.try_out.setText(commands.execute(p, []))
+            self.try_out.setText(commands.execute(p, self._collect() + list(self.link.global_mappings if self.link else [])))
 
 
 # ── Activity ─────────────────────────────────────────────────────────────────
