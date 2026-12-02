@@ -157,6 +157,9 @@ class MainWindow(QMainWindow):
         # presence-v1: heartbeat, quiet mode, follow-ups, brief on unlock
         self._dnd, self._dnd_why = False, ""
         self._last_reply = ("", False, 0.0)
+        self._armed_at = 0.0
+        self._quiet_until = 0.0
+        self.link.conv_arm.connect(lambda p: setattr(self, "_armed_at", time.time()))
         self.link.came_online.connect(self._heartbeat)
         self.link.came_online.connect(lambda: QTimer.singleShot(20000, lambda: self._maybe_brief("start")))
         self._pres_timer = QTimer(self); self._pres_timer.timeout.connect(self._heartbeat)
@@ -277,6 +280,15 @@ class MainWindow(QMainWindow):
                 if on:
                     self.player.stop()
                 self._heartbeat()
+
+    def _names_other_pc(self, text):
+        low = " " + re.sub(r"[^\w\s-]", " ", (text or "").lower()) + " "
+        me = self.cfg.name.lower()
+        for p in self.link.online_peers():
+            for n in {(p.get("name") or "").lower(), (p.get("host") or "").lower()} - {"", me}:
+                if re.search(r"\b" + re.escape(n) + r"\b", low):
+                    return True
+        return False
 
     def _resolve_target(self, to):
         """'desktop' / 'the room' -> ('pc', name) | ('jay', None) | ('self'|'offline'|'unknown', name)."""
@@ -423,11 +435,17 @@ class MainWindow(QMainWindow):
             n = p.get("name")
             self.send_menu.addAction(n, lambda n=n: self.log(self._handoff({"what": "clipboard", "to": n})))
 
-    def _show_brief(self):
+    def _show_brief(self, quiet=False):
+        """JAY's full briefing (jay-bot) answers like any reply: card, plus speech unless quiet.
+        Offline, fall back to a short one built from the last weather/alarm/timer state."""
+        self.cfg.set("agent", "last_brief", time.strftime("%Y-%m-%d")); self.cfg.save()
+        if self.link.is_up and self.link.briefing():
+            if quiet:
+                self._quiet_until = time.time() + 25
+            return "Getting your briefing"
         st = self.link.states
         text = pres.compose_brief(st.get("weather"), st.get("alarm"), st.get("timer"))
         self.canvas.toasts.show("Today", text, self._persona()["color"], seconds=25)
-        self.cfg.set("agent", "last_brief", time.strftime("%Y-%m-%d")); self.cfg.save()
         return text
 
     def _maybe_brief(self, why):
@@ -437,7 +455,7 @@ class MainWindow(QMainWindow):
         if self.cfg.get("agent", "last_brief", "") == today or time.localtime().tm_hour < 4:
             return
         self.log(f"Brief ({why})")
-        self._show_brief()
+        self._show_brief(quiet=True)          # unlock/start: a card, no surprise speech
 
     def _watch_unlock(self):
         if not dictate.WIN:
@@ -685,6 +703,8 @@ class MainWindow(QMainWindow):
     def _on_heard(self, text):
         if self.cfg.flag("agent", "local_cmds"):          # pc-verbs-v1
             cmd = localcmd.parse(text, self.cfg.name)
+            if cmd and cmd.get("action") != "handoff" and self._names_other_pc(text):
+                cmd = None                                  # "lock the desktop" said here: the desktop does it
             if cmd:
                 self.home.add_message("You", text, theme.TOK["text"])
                 say = cmd.pop("say", "")
@@ -721,13 +741,13 @@ class MainWindow(QMainWindow):
         ours = self._ours()
         self._last_reply = (text, ours, time.time())
         self.home.add_message(p["name"], text, p["color"], dim=not ours)
-        if self._cards_for(ours) or (self._dnd and ours):   # overlay-v1 (+ quiet mode)
+        if self._cards_for(ours) or (ours and (self._dnd or time.time() < self._quiet_until)):   # overlay-v1 (+ quiet)
             self.canvas.toasts.show(p["name"], text, p["color"])
 
     def _on_tts_audio(self, wav):
         mode = self.cfg.get("agent", "reply_mode", "pc")
-        if self._dnd:
-            return                          # presence-v1: quiet mode, the card shows it instead
+        if self._dnd or time.time() < self._quiet_until:
+            return                          # presence-v1: quiet mode / unlock brief: the card shows it instead
         if mode == "all" or (mode == "pc" and self._ours()):
             self.player.play(wav)
 
@@ -742,8 +762,10 @@ class MainWindow(QMainWindow):
         text, ours, at = self._last_reply
         if mode == "off" or not ours or self._dnd or time.time() - at > 45:
             return
-        if mode == "questions" and not text.rstrip().endswith("?"):
+        armed = time.time() - self._armed_at < 60
+        if mode == "questions" and not (armed or text.rstrip().endswith("?")):
             return
+        self._armed_at = 0.0
         self._last_reply = (text, False, at)          # one follow-up window per reply
         QTimer.singleShot(650, lambda: self.voice.listen_now(follow=True) if self._vstate != "capturing" else None)
         self.log("Listening for a follow-up…")

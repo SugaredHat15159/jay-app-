@@ -44,6 +44,7 @@ class Link(QObject):
     overlay = Signal(dict)               # overlay-v1: image / whiteboard / text card actions
     came_online = Signal()               # presence-v1: send a heartbeat right away
     peers_changed = Signal()             # presence-v1: another PC came/went
+    conv_arm = Signal(dict)              # conversation/arm: JAY expects a follow-up
 
     def __init__(self, cfg, get_local_mappings):
         super().__init__()
@@ -111,7 +112,7 @@ class Link(QObject):
                 ("skill/globalmap/state", 1), ("stt/text", 1), ("jay/ack", 1),
                 ("skill/spotify/state", 1),                  # media-keys-v1
                 ("pc/status/+", 1), ("skill/weather/state", 1), ("skill/alarm/state", 1),
-                ("skill/timer/state", 1)]                    # presence-v1
+                ("skill/timer/state", 1), ("conversation/arm", 1)]   # presence-v1
         client.subscribe(subs)
         host = self.cfg.get("broker", "host")
         self.connected.emit(True, f"{host} as '{self.name}'")
@@ -159,6 +160,11 @@ class Link(QObject):
                     with self._glock:
                         self.peers[n.lower()] = dict(p, name=p.get("name") or n)
                     self.peers_changed.emit()
+                return
+            elif t == "conversation/arm":
+                p = json.loads(msg.payload or b"{}")
+                if isinstance(p, dict) and p.get("source") == "pc" and p.get("name") in (None, "", getattr(self, "name", "")):
+                    self.conv_arm.emit(p)
                 return
             elif t in ("skill/weather/state", "skill/alarm/state", "skill/timer/state"):
                 p = json.loads(msg.payload or b"{}")
@@ -286,6 +292,12 @@ class Link(QObject):
     def result(self, rid, ok, message):
         return self._pub("pc/result", {"id": rid, "name": getattr(self, "name", "?"), "ok": bool(ok),
                                        "message": message})
+
+    def briefing(self):
+        """Ask JAY's briefing (weather, calendar, packages, mail...) for this PC."""
+        self.last_request = time.time()
+        return self._pub("skill/briefing/request", {"intent": "briefing", "skill": "briefing", "text": "briefing",
+                                                    "data": {}, "source": "pc", "name": getattr(self, "name", "?")})
 
     def spotify_transfer(self, device, aliases=(), wait_s=0):
         """Ask JAY's Spotify skill to move playback to a Connect device by name."""

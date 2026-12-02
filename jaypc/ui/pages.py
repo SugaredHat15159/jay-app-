@@ -175,7 +175,7 @@ class SettingsPage(QWidget):
         fm = form_card("Quiet mode, follow-ups and brief")
         self.dnd_auto = Toggle(cfg.flag("agent", "dnd_auto"))
         self.follow = QComboBox()
-        for t, v in (("After a question", "questions"), ("After every reply", "always"), ("Off", "off")):
+        for t, v in (("When Jay or Nova expects an answer", "questions"), ("After every reply", "always"), ("Off", "off")):
             self.follow.addItem(t, v)
         self.follow.setCurrentIndex(max(0, self.follow.findData(a.get("followup", "questions"))))
         self.brief = Toggle(cfg.flag("agent", "brief_on_unlock"))
@@ -183,7 +183,7 @@ class SettingsPage(QWidget):
         fm.addRow("", label("Replies show as cards instead of being spoken. You can also turn on Quiet mode "
                              "from the tray.", "Faint", wrap=True))
         fm.addRow("Keep listening for a follow-up", self.follow)
-        fm.addRow("Show a brief when I first unlock each day", self.brief)
+        fm.addRow("Show my briefing when I first unlock each day", self.brief)
 
         fm = form_card("Keyboard media keys")
         self.mkeys = QComboBox()
