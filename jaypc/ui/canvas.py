@@ -790,6 +790,12 @@ class OverlayController(QObject):
                     return "no image on clipboard"
                 return self._show_ref(img, a)
             if act in ("overlay_image", "overlay_file"):
+                if a.get("image"):                       # metrics-v1: an image sent in the message (charts)
+                    import base64
+                    img = QImage.fromData(base64.b64decode(a["image"]))
+                    if img.isNull():
+                        return "error: bad image"
+                    return self._show_ref(img, a)
                 src = (a.get("path") or a.get("url") or "").strip()
                 if not src:
                     path, _ = QFileDialog.getOpenFileName(None, "Pick an image for the overlay",

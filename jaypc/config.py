@@ -47,6 +47,7 @@ DEFAULTS = {
         "dnd_manual": "false",        # quiet mode switched on by hand (tray)
         "followup": "questions",      # followup-v1: questions | always | off
         "brief_on_unlock": "true",    # first unlock of the day shows a short brief
+        "send_metrics": "true",       # metrics-v1: CPU/RAM/disk/battery/events to JAY for history + alerts
         "last_brief": "",
         "overlay_keys": "true",
         "key_overlay": "ctrl+alt+o",  # clipboard image overlay on/off

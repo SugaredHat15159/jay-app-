@@ -184,6 +184,8 @@ class SettingsPage(QWidget):
                              "from the tray.", "Faint", wrap=True))
         fm.addRow("Keep listening for a follow-up", self.follow)
         fm.addRow("Show my briefing when I first unlock each day", self.brief)
+        self.send_met = Toggle(cfg.flag("agent", "send_metrics"))
+        fm.addRow("Send system stats to JAY (history, charts, alerts)", self.send_met)
 
         fm = form_card("Keyboard media keys")
         self.mkeys = QComboBox()
@@ -306,6 +308,7 @@ class SettingsPage(QWidget):
         put("agent", "dnd_auto", self.dnd_auto.isChecked(), "quiet")
         put("agent", "followup", self.follow.currentData(), "quiet")
         put("agent", "brief_on_unlock", self.brief.isChecked(), "quiet")
+        put("agent", "send_metrics", self.send_met.isChecked(), "quiet")
         put("agent", "screen_enabled", self.screen.isChecked(), "privacy")
         put("agent", "control_enabled", self.control.isChecked(), "privacy")
         put("agent", "background", self.bg.isChecked(), "app")

@@ -54,6 +54,7 @@ a = Analysis(
         'screen',  # screen-vision-v1
         'jaypc', 'jaypc.ui', 'jaypc.ui.window',
         'mss', 'mss.windows',
+        'psutil',  # metrics-v1
         'PIL.Image', 'PIL.JpegImagePlugin',
         'pynput.keyboard', 'pynput.mouse',
     ],

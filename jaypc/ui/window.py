@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QListW
                                QWidget)
 
 from ..audio import Player, Voice
-from .. import commands, dictate, localcmd, presence as pres, system as pcsys
+from .. import commands, dictate, localcmd, presence as pres, sysmetrics, system as pcsys
 from ..config import DATA_DIR, load_mappings
 from ..hotkey import HoldHotkey, MediaKeys, ShortcutKeys
 from ..link import Link
@@ -167,6 +167,16 @@ class MainWindow(QMainWindow):
         self._dnd_timer = QTimer(self); self._dnd_timer.timeout.connect(self._check_dnd)
         self._dnd_timer.start(3000)
         self._watch_unlock()
+
+        # metrics-v1: system readings every 30 s, Windows events every minute
+        self._met = sysmetrics.Collector(cfg.name)
+        self._met_events = sysmetrics.WinEvents(cfg.name, self._metric_event, str(DATA_DIR / "metrics-state.json"))
+        self._met_busy = False
+        self._met_last_ev = 0.0
+        self._met_timer = QTimer(self); self._met_timer.timeout.connect(self._metrics_tick)
+        self._met_timer.start(30 * 1000)
+        if not self._met.available():
+            self.log("System stats off: psutil isn't available in this build")
         self._greet_timer = QTimer(self); self._greet_timer.timeout.connect(self.home.sync_from_config)
         self._greet_timer.start(10 * 60 * 1000)
 
@@ -243,6 +253,35 @@ class MainWindow(QMainWindow):
             c.get("agent", "key_lock", "ctrl+alt+l"): lambda: emit({"action": "overlay_lock"}),
         }, self.log)
         self.shortcuts.start()
+
+    # ── metrics-v1 ───────────────────────────────────────────────────────────
+    def _metric_event(self, kind, severity, title, detail="", ts=None):
+        n = self.cfg.name
+        self.link._pub(f"metrics/{n}/event", {"name": n, "ts": int(ts or time.time()), "kind": kind,
+                                              "severity": severity, "title": title, "detail": detail})
+
+    def _metrics_tick(self):
+        if (self._met_busy or not self.link.is_up or not self._met.available()
+                or not self.cfg.flag("agent", "send_metrics")):
+            return
+        self._met_busy = True
+
+        def work():
+            try:
+                self._met.name = self._met_events.name = self.cfg.name
+                p = self._met.sample()
+                self.link._pub(f"metrics/{self.cfg.name}", p, qos=0)
+                if not getattr(self, "_met_started", False):
+                    self._met_started = True
+                    self._met_events.start()
+                if time.time() - self._met_last_ev >= 60:
+                    self._met_last_ev = time.time()
+                    self._met_events.check()
+            except Exception as exc:
+                log.warning("metrics: %s", exc)
+            finally:
+                self._met_busy = False
+        threading.Thread(target=work, daemon=True).start()
 
     # ── presence-v1 ──────────────────────────────────────────────────────────
     def _heartbeat(self):
@@ -942,7 +981,7 @@ class MainWindow(QMainWindow):
                 self.dict_hotkey.stop()
             if self.media:
                 self.media.stop()
-            self._pres_timer.stop(); self._dnd_timer.stop()
+            self._pres_timer.stop(); self._dnd_timer.stop(); self._met_timer.stop()
             if self.shortcuts:
                 self.shortcuts.stop()
             self.canvas.shutdown()
