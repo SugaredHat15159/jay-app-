@@ -562,7 +562,7 @@ class _TimeLine(QWidget):
 class Toast(QWidget):
     done = Signal(object)
 
-    def __init__(self, title, text, color, seconds):
+    def __init__(self, title, text, color, seconds, image=None):
         super().__init__(None, TOOL_FLAGS | Qt.WindowDoesNotAcceptFocus)
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
@@ -586,6 +586,10 @@ class Toast(QWidget):
         body = QLabel(text); body.setObjectName("ToastText"); body.setWordWrap(True)
         body.setTextInteractionFlags(Qt.TextSelectableByMouse)
         v.addWidget(body)
+        if image is not None and not image.isNull():               # print3d-v1: e.g. the STL preview
+            pic = QLabel(); pic.setAlignment(Qt.AlignCenter)
+            pic.setPixmap(QPixmap.fromImage(image).scaled(200, 200, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+            v.addWidget(pic)
         self.line = _TimeLine(color); v.addSpacing(4); v.addWidget(self.line)
         self.setStyleSheet(bar_qss() + f"""
 #ToastCard {{ background: {t['surface']}; border: 1px solid {t['border2']};
@@ -661,7 +665,7 @@ class ToastManager(QObject):
     def seconds_for(text):
         return min(30.0, max(6.0, 3.0 + 0.35 * len((text or "").split())))
 
-    def show(self, title, text, color=None, seconds=None, pinned=False):
+    def show(self, title, text, color=None, seconds=None, pinned=False, image=None):
         text = (text or "").strip()
         if not text:
             return None
@@ -669,7 +673,7 @@ class ToastManager(QObject):
         if not seconds:
             pref = str(self._opt("seconds", "card_seconds", "auto")).lower()
             seconds = float(pref) if pref.replace(".", "", 1).isdigit() else self.seconds_for(text)
-        t = Toast(title or "JAY", text, color, seconds)
+        t = Toast(title or "JAY", text, color, seconds, image)
         t.done.connect(self._remove)
         self.items.append(t)
         while len([i for i in self.items if not i.pinned]) > self.MAX:

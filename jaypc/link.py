@@ -21,7 +21,8 @@ from PySide6.QtCore import QObject, Signal
 
 OVERLAY_ACTIONS = {"overlay_clipboard", "overlay_image", "overlay_file", "whiteboard", "overlay_opacity",
                    "overlay_lock", "overlay_close", "show_text", "overlay_toggle", "system", "type",
-                   "say", "clipboard_set", "music_here", "brief"}                 # presence-v1
+                   "say", "clipboard_set", "music_here", "brief",                 # presence-v1
+                   "print3d_clipboard", "print3d_result"}                          # print3d-v1
 
 from . import commands
 
@@ -316,6 +317,16 @@ class Link(QObject):
             "data": {"entity_type": "control", "entity_value": intent},
             "confidence": 1.0, "source": "pc_media", "name": getattr(self, "name", "?"),
             "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
+
+    def print3d_job(self, image_b64, mode="photo", height_mm=None, label=""):
+        """print3d-v1: hand a picture to JAY's 3D Print addon; the STL comes back as print3d_result."""
+        self.last_request = time.time()
+        p = {"image": image_b64, "name": getattr(self, "name", "?"), "mode": mode or "photo", "source": "pc"}
+        if height_mm:
+            p["height_mm"] = float(height_mm)
+        if label:
+            p["label"] = label
+        return self._pub("skill/3dprint/job", p)
 
     def send_text(self, text):
         """Send a spoken/typed request into JAY's normal pipeline."""

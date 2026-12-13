@@ -53,6 +53,9 @@ DEFAULTS = {
         "key_overlay": "ctrl+alt+o",  # clipboard image overlay on/off
         "key_board": "ctrl+alt+w",    # whiteboard on/off
         "key_lock": "ctrl+alt+l",     # lock/unlock (click-through) all overlays
+        "key_print3d": "ctrl+alt+3",  # print3d-v1: clipboard picture -> STL on JAY
+        "print3d_dir": "",            # where STLs land (blank = Downloads\\JAY 3D)
+        "print3d_open": "true",       # show the new STL in Explorer when it arrives
         # privacy / control
         "screen_enabled": "true",
         "control_enabled": "false",

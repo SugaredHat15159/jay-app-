@@ -251,6 +251,7 @@ class MainWindow(QMainWindow):
             c.get("agent", "key_overlay", "ctrl+alt+o"): lambda: emit({"action": "overlay_toggle", "which": "image"}),
             c.get("agent", "key_board", "ctrl+alt+w"): lambda: emit({"action": "overlay_toggle", "which": "whiteboard"}),
             c.get("agent", "key_lock", "ctrl+alt+l"): lambda: emit({"action": "overlay_lock"}),
+            c.get("agent", "key_print3d", "ctrl+alt+3"): lambda: emit({"action": "print3d_clipboard"}),   # print3d-v1
         }, self.log)
         self.shortcuts.start()
 
@@ -562,6 +563,12 @@ class MainWindow(QMainWindow):
             return self._music_here(a)
         if act == "brief":
             return self._show_brief()
+        if act == "print3d_clipboard":                  # print3d-v1
+            return self._print3d_clipboard(a)
+        if act == "print3d_result":
+            return self._print3d_result(a)
+        if act == "print3d_saved":
+            return self._print3d_saved(a)
         if act == "say":
             return self._run_forwarded(a)
         if act == "type":                               # dictate-v1 ("hey Jay, type ...")
@@ -576,6 +583,110 @@ class MainWindow(QMainWindow):
         if a.get("action") != "show_text":
             self.log(f"Overlay {a.get('action')}: {res}")
         return res
+
+    # ── print3d-v1: clipboard picture -> STL on JAY ──────────────────────────
+    def _print3d_dir(self):
+        from pathlib import Path
+        d = (self.cfg.get("agent", "print3d_dir", "") or "").strip()
+        p = Path(os.path.expandvars(os.path.expanduser(d))) if d else Path.home() / "Downloads" / "JAY 3D"
+        p.mkdir(parents=True, exist_ok=True)
+        return p
+
+    def _print3d_clipboard(self, a):
+        from .canvas import clipboard_image
+        color = self._persona()["color"]
+        img = clipboard_image()
+        if img is None:
+            if a.get("from"):                           # JAY asked from the room: tell the person why nothing happens
+                self.canvas.toasts.show("3D Print", "JAY asked for your clipboard, but there's no picture on it. "
+                                                    "Copy one and ask again.", color)
+                self.link._pub("tts/request", {"text": f"There's no picture on the {self.cfg.name}'s clipboard. "
+                                                       "Copy one and ask again."})
+            return "no image on clipboard"
+        mode = a.get("mode") or "photo"
+        if not self.link.print3d_job(pres.image_to_payload(img, max_side=1536), mode, a.get("height_mm")):
+            return "error: not connected to JAY"
+        what = "sketch" if mode == "sketch" else "picture"
+        self.canvas.toasts.show("3D Print", f"Sent your clipboard {what} to JAY. The STL will land in "
+                                            f"{self._print3d_dir()} in a few minutes.", color)
+        return "sent to JAY"
+
+    def _print3d_result(self, a):
+        st = a.get("status")
+        color = self._persona()["color"]
+        if st == "done":
+            threading.Thread(target=self._print3d_download, args=(dict(a),), daemon=True).start()
+            return "downloading STL"
+        if st == "error":
+            self.canvas.toasts.show("3D Print", "The 3D model didn't work out: " + (a.get("message") or "unknown error"),
+                                    "#e5484d")
+            return "error: " + (a.get("message") or "3D model failed")
+        if st == "cancelled":
+            self.canvas.toasts.show("3D Print", "3D model cancelled.", color)
+        return st or "ok"
+
+    def _print3d_download(self, a):
+        """Worker thread: fetch the STL + preview, then hand back to the GUI thread."""
+        import urllib.request
+        try:
+            folder = self._print3d_dir()
+            name = re.sub(r'[\\/:*?"<>|]', "", a.get("filename") or "") or f"jay-3d-{time.strftime('%Y%m%d-%H%M')}.stl"
+            path = folder / name
+            n = 2
+            while path.exists():
+                path = folder / f"{name[:-4]}-{n}.stl"; n += 1
+            with urllib.request.urlopen(a["stl_url"], timeout=120) as r:
+                path.write_bytes(r.read())
+            prev = ""
+            if a.get("preview_url"):
+                try:
+                    import base64
+                    with urllib.request.urlopen(a["preview_url"], timeout=30) as r:
+                        prev = base64.b64encode(r.read()).decode("ascii")
+                except Exception:
+                    prev = ""
+            self._overlay_sig.emit({"action": "print3d_saved", "path": str(path), "preview": prev,
+                                    "info": a.get("info") or {}})
+        except Exception as exc:
+            log.exception("print3d download failed")
+            self._overlay_sig.emit({"action": "print3d_saved", "error": str(exc)})
+
+    def _print3d_saved(self, a):
+        color = self._persona()["color"]
+        if a.get("error"):
+            self.canvas.toasts.show("3D Print", f"Couldn't download the STL: {a['error']}", "#e5484d")
+            return "error: " + a["error"]
+        from pathlib import Path
+        from PySide6.QtGui import QImage
+        img = None
+        if a.get("preview"):
+            import base64
+            img = QImage.fromData(base64.b64decode(a["preview"]))
+        info, p = a.get("info") or {}, Path(a["path"])
+        size = " × ".join(f"{v:g}" for v in info.get("size_mm") or []) + " mm" if info.get("size_mm") else ""
+        gaps = "" if info.get("watertight", True) else " It has a few gaps; your slicer can repair them."
+        self.canvas.toasts.show("3D Print", f"{p.name} is ready ({size}) in {p.parent}.{gaps}", color,
+                                seconds=20, image=img)
+        self.log(f"3D Print: saved {p}")
+        if self.cfg.flag("agent", "print3d_open") and not self._dnd:
+            self._open_folder(p)
+        return str(p)
+
+    def _open_folder(self, path):
+        import subprocess
+        from pathlib import Path
+        p = Path(path)
+        try:
+            if os.name == "nt":
+                if p.is_file():
+                    subprocess.Popen(["explorer", "/select,", str(p)])
+                else:
+                    os.startfile(str(p))                # noqa: S606
+            else:
+                subprocess.Popen(["xdg-open", str(p if p.is_dir() else p.parent)])
+        except Exception as exc:
+            self.log(f"Couldn't open {p}: {exc}")
+        return str(p)
 
     def _system(self, a):
         """pc-verbs-v1: lock, sleep, volume, mute, screenshot, battery, media keys."""
@@ -904,6 +1015,10 @@ class MainWindow(QMainWindow):
         om.addAction("Whiteboard  (Ctrl+Alt+W)", lambda: self._overlay({"action": "whiteboard"}))
         om.addAction("Lock / unlock  (Ctrl+Alt+L)", lambda: self._overlay({"action": "overlay_lock"}))
         om.addAction("Close overlays", lambda: self._overlay({"action": "overlay_close"}))
+        pm = m.addMenu("3D Print")                      # print3d-v1
+        pm.addAction("Clipboard → STL  (Ctrl+Alt+3)", lambda: self.log(f"3D Print: {self._print3d_clipboard({})}"))
+        pm.addAction("Clipboard sketch → STL", lambda: self.log(f"3D Print: {self._print3d_clipboard({'mode': 'sketch'})}"))
+        pm.addAction("Open STL folder", lambda: self._open_folder(self._print3d_dir()))
         cm = m.addMenu("Reply cards")
         self.card_group = QActionGroup(cm)
         self.a_card = {}

@@ -65,6 +65,31 @@ def _target_re(pc_name):
     return r"(?:my |the |this )?(?:" + "|".join(names) + r")"
 
 
+_P3_T = r"(?:s ?t ?l|3 ?d ?(?:models?|prints?|printables?|files?|objects?)|printable(?: models?)?)"
+_P3_SRC = r"(?:my |the |this |that )?(?:clipboard|picture|image|photo|drawing|sketch|doodle|screenshot|pic)"
+_P3 = [re.compile(p) for p in (
+    rf"^(?:turn|make|convert|change|transform) {_P3_SRC} (?:into|to|in to) (?:an? )?{_P3_T}\b(.*)$",
+    rf"^(?:make|create|generate|build|give)(?: me)? (?:an? )?{_P3_T} (?:of|from|out of|with) {_P3_SRC}\b(.*)$",
+    rf"^3 ?d print {_P3_SRC}\b(.*)$",
+    rf"^{_P3_SRC} (?:to|into) (?:an? )?{_P3_T}\b(.*)$",
+)]
+
+
+def print3d(t):
+    """'turn my clipboard into an stl', 'make a 3d model from my sketch 15 cm tall' (print3d-v1)."""
+    if not any(rx.match(t) for rx in _P3):
+        return None
+    a = {"action": "print3d_clipboard", "say": "Sent your clipboard to JAY for a 3D model",
+         "mode": "sketch" if re.search(r"\b(?:sketch|sketches|drawing|drew|doodle|line ?art)\b", t) else "photo"}
+    m = re.search(r"\b(\d+(?:\.\d+)?) ?(mm|millimet\w*|cm|centimet\w*|inch\w*|in)\b", t)
+    if m:
+        k = 1.0 if m.group(2).startswith(("mm", "millimet")) else 10.0 if m.group(2).startswith(("cm", "centimet")) else 25.4
+        mm = float(m.group(1)) * k
+        if 5 <= mm <= 1000:
+            a["height_mm"] = round(mm, 1)
+    return a
+
+
 def parse(text, pc_name=""):
     t = normalize(text)
     if not t or len(t.split()) > 18:
@@ -81,6 +106,11 @@ def parse(text, pc_name=""):
         body = m.group(1).strip()
         return {"action": "show_text", "title": "Note", "text": body[:1].upper() + body[1:], "pin": True,
                 "say": "Note pinned"}
+
+    # ── clipboard picture -> printable STL on JAY (print3d-v1) ──
+    p3 = print3d(t)
+    if p3:
+        return p3
 
     # ── handoff to another PC / the room (presence-v1) ──
     TO = r"(?:to|over to|onto|on) (?:my |the |our )?([\w][\w' -]{0,30}?)(?: pc| computer)?"

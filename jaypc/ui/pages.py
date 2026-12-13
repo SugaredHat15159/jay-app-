@@ -157,8 +157,9 @@ class SettingsPage(QWidget):
         fm.addRow("Handle these right here", self.local)
         fm.addRow("", label("Whiteboard, “overlay my clipboard”, “lock the overlay”, “put a note on my screen "
                              "saying…”, “lock my computer”, “set the PC volume to 40”, “take a screenshot”, "
-                             "“what's my battery”. Everything else still goes to JAY.", "Faint", wrap=True))
-        fm.addRow("Overlay shortcuts (Ctrl+Alt+O / W / L)", self.okeys)
+                             "“what's my battery”, “turn my clipboard into an STL”. Everything else still goes to JAY.",
+                             "Faint", wrap=True))
+        fm.addRow("Overlay + 3D shortcuts (Ctrl+Alt+O / W / L / 3)", self.okeys)
 
         # dictation
         fm = form_card("Dictation")

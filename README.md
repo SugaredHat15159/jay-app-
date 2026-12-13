@@ -20,6 +20,11 @@ Author: sugaredhat (SugaredHat15159)
   page, with a box to try a phrase before saying it.
 - **Screen vision and control.** "What am I looking at?" Captures stay in memory
   and are never saved. Mouse/keyboard control is off unless you turn it on.
+- **Clipboard → STL.** Copy a picture or a sketch and say "hey Jay, turn my
+  clipboard into an STL" (or press Ctrl+Alt+3, or use the tray's 3D Print menu).
+  JAY's 3D Print addon builds a printable model, and the STL lands in
+  `Downloads\JAY 3D` with a preview card. "…from my sketch, 15 cm tall" sets
+  sketch mode and the height.
 - **Dashboard tab.** The full JAY website inside the app.
 
 ## How it fits together
